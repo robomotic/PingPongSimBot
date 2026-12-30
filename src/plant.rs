@@ -32,6 +32,8 @@ pub trait Plant {
     async fn read_wrist(&mut self) -> Result<[MotorState; 3]>;
     /// Simulation only: put a ball on the paddle.
     fn place_ball(&mut self) {}
+    /// Simulation only: push the ball, adding `v` (mm/s, blade frame) to its velocity.
+    fn kick_ball(&mut self, _v: nalgebra::Vector2<f64>) {}
     /// One fast throw move (see `throw.rs`).
     async fn throw(&mut self, plan: &ThrowPlan, cfg: &ThrowConfig) -> Result<ThrowReport>;
 }

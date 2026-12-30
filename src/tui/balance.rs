@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-pub const HELP: [&str; 22] = [
+pub const HELP: [&str; 23] = [
     "Space        start (real arm: needs ARMED) · while running: pause / resume (holds level)",
     "Esc          stop: the arm returns to its start pose · when stopped: back to Home",
     "b            simulation: put a ball on the paddle",
@@ -28,6 +28,7 @@ pub const HELP: [&str; 22] = [
     "← →          change it (applied live while running)       + / -   coarse / fine steps",
     "0 1 2        presets: 0 weak brake · 1 strong brake · 2 strong brake + slop (the default)",
     "f            roll the ball along a figure: circle → figure of eight → off (set its size and lap time in the panel)",
+    "k            flick test: simulation kicks the ball; on the real arm flick it with a finger. The time to recover is shown",
     "s            save the tuning to paddle.toml ([control] and [figure] only)",
     "Enter        after a run: open it in Results",
     "a            ARM / disarm the real arm",
@@ -463,6 +464,12 @@ impl BalanceScreen {
                 }
             }
             KeyCode::Char('t') => self.request_throw(ctx),
+            KeyCode::Char('k') => match &self.run {
+                Run::Running { tx, .. } => {
+                    let _ = tx.send(Cmd::Kick);
+                }
+                _ => self.msg("flick: start a run and put the ball on the paddle first"),
+            },
             KeyCode::Char('f') => match &self.run {
                 Run::Running { tx, .. } => {
                     let now = self.last.as_ref().map_or(Figure::Off, |s| s.figure);
@@ -529,7 +536,7 @@ impl BalanceScreen {
                 if self.throw_pending() {
                     return vec![("any key", "cancel the throw")];
                 }
-                let mut v = vec![("Space", if *paused { "resume" } else { "pause" }), ("Esc", "stop"), ("f", "figure"), ("t", "throw"), ("[ ]", "aim")];
+                let mut v = vec![("Space", if *paused { "resume" } else { "pause" }), ("Esc", "stop"), ("f", "figure"), ("k", "flick"), ("t", "throw")];
                 if ctx.sim {
                     v.push(("b", "ball"));
                 }
@@ -705,6 +712,12 @@ impl BalanceScreen {
         }
         if s.n >= 30 {
             lines.push(Line::from(format!(" offset   median {} mm   p95 {} mm", num(s.median, 1), num(s.p95, 1))));
+            let snap = self.last.as_ref();
+            if snap.is_some_and(|l| l.recovering) {
+                lines.push(Line::from(Span::styled(" flick    recovering...", Style::new().fg(Color::Yellow))));
+            } else if let Some(r) = snap.and_then(|l| l.recovery).filter(|_| s.off_line.is_none()) {
+                lines.push(Line::from(format!(" flick    last recovery {:.1} s   peak {:.0} mm", r.time_s, r.peak_mm)));
+            }
             if let Some(d) = s.off_line {
                 lines.push(Line::from(Span::styled(format!(" figure   off the line: median {} mm", num(d, 1)), Style::new().fg(Color::Cyan))));
             }

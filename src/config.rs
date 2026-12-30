@@ -29,6 +29,7 @@ pub struct Config {
     pub system: SystemConfig,
     pub throw: ThrowConfig,
     pub figure: FigureConfig,
+    pub flick: FlickConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,6 +348,27 @@ pub struct FigureConfig {
 impl Default for FigureConfig {
     fn default() -> Self {
         Self { radius_mm: 20.0, period_s: 8.0, max_tilt_deg: 4.0 }
+    }
+}
+
+/// The flick test (Balance screen `k`, or a finger on the real arm). See `flick.rs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlickConfig {
+    /// Simulation: how hard `k` kicks the ball (mm/s).
+    pub speed_mm_s: f64,
+    /// A ball faster than this has been flicked: the recovery clock starts (mm/s). Keep it above the speed of
+    /// the ordinary wobble (about 45 mm/s on the real arm).
+    pub detect_mm_s: f64,
+    /// Recovered = within this distance of the target (mm) ...
+    pub settle_mm: f64,
+    /// ... and slower than this (mm/s), for half a second.
+    pub settle_mm_s: f64,
+}
+
+impl Default for FlickConfig {
+    fn default() -> Self {
+        Self { speed_mm_s: 80.0, detect_mm_s: 70.0, settle_mm: 15.0, settle_mm_s: 50.0 }
     }
 }
 

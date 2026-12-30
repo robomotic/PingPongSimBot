@@ -22,7 +22,7 @@
 //! loop can be tried, tested and tuned without the robot.
 //!
 //! Around that core: [`config`] (`paddle.toml`), [`calib`] (axis calibration), [`throw`] (the throw-back move),
-//! [`figure`] (roll the ball along a circle or an 8), [`analysis`] (statistics of a run log), `tui` (the full-screen app) and `cli` (a few line commands).
+//! [`figure`] (roll the ball along a circle or an 8), [`flick`] (push the ball, time the recovery), [`analysis`] (statistics of a run log), `tui` (the full-screen app) and `cli` (a few line commands).
 //!
 //! The runnable lessons in `examples/` follow the same path with far less code.
 
@@ -35,6 +35,7 @@ pub mod config;
 pub mod control;
 pub mod estimator;
 pub mod figure;
+pub mod flick;
 pub mod kinematics;
 pub mod plant;
 pub mod run;

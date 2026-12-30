@@ -117,3 +117,11 @@ record_after_s = 0.4        # keep logging this long after the move
 radius_mm = 20.0            # size of the figure (at most 30)
 period_s = 8.0              # seconds for one lap; shorter is faster and the ball strays further from the line
 max_tilt_deg = 4.0          # gentle tilt limit while following a figure
+
+# ------------------------------------------------------------------------------------------------------------
+# Flick test (optional). Balance screen: `k` (simulation), or flick the ball with a finger (real arm).
+[flick]
+speed_mm_s = 80.0           # simulation: how hard `k` kicks the ball
+detect_mm_s = 70.0          # a ball faster than this has been flicked: the clock starts
+settle_mm = 15.0            # recovered = this close to the target ...
+settle_mm_s = 50.0          # ... and slower than this, for half a second

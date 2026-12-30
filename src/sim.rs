@@ -214,9 +214,8 @@ impl Plant for SimPlant {
         self.queue.clear();
         self.target = w;
         self.present = w;
-        if let Some((p, _)) = self.ball {
-            self.ball = Some((p, Vector2::zeros()));
-        }
+        // A ball the controller gave up on at the edge rolls off; one nearer the centre stays and comes to rest.
+        self.ball = self.ball.filter(|(p, _)| p.norm() <= self.cfg.safety.edge_radius_mm).map(|(p, _)| (p, Vector2::zeros()));
         self.next_at = Instant::now();
         Ok(())
     }
@@ -270,6 +269,11 @@ impl Plant for SimPlant {
             servo.push(smp);
         }
         Ok(ThrowReport { move_s: plan.duration_s, peak_load: peak, servo, ..Default::default() })
+    }
+    fn kick_ball(&mut self, v: Vector2<f64>) {
+        if let Some((_, vel)) = &mut self.ball {
+            *vel += v;
+        }
     }
     fn place_ball(&mut self) {
         let r = 15.0 + 15.0 * self.rng.uniform();

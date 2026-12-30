@@ -9,6 +9,7 @@ use crate::balance::{Action, Balancer, Phase, Telemetry};
 use crate::bus::MotorState;
 use crate::config::{ControlConfig, FigureConfig};
 use crate::figure::{self, Figure};
+use crate::flick::{FlickTimer, Recovery};
 use crate::plant::Plant;
 use crate::throw::ThrowPlan;
 use anyhow::{bail, Result};
@@ -80,6 +81,9 @@ pub enum Cmd {
     SetAim(f64),
     /// Roll the ball along a figure, or back to the centre with [`Figure::Off`].
     SetFigure(Figure),
+    /// Flick test. Simulation: push the ball. Real arm: nothing moves; flick the ball with a finger.
+    /// Either way the recovery is timed by itself (see `flick.rs`).
+    Kick,
     /// New size / speed of the figure, applied live.
     SetFigureConfig(FigureConfig),
     Stop,
@@ -98,6 +102,10 @@ pub struct Snapshot {
     pub throw_in: Option<f64>,
     /// The figure the ball is following right now.
     pub figure: Figure,
+    /// A flick is being timed right now.
+    pub recovering: bool,
+    /// Result of the last flick, if any.
+    pub recovery: Option<Recovery>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +153,8 @@ pub async fn run_loop<P: Plant>(
     // grows the figure from the centre over 2 s instead of jumping onto it.
     let mut fig = Figure::Off;
     let (mut fig_turns, mut fig_ramp) = (0.0f64, 0.0f64);
+    let mut flick = FlickTimer::default();
+    let mut last_recovery: Option<Recovery> = None;
 
     let result: Result<()> = async {
         loop {
@@ -173,6 +183,19 @@ pub async fn run_loop<P: Plant>(
                             }
                         }
                         Some(Cmd::SetFigureConfig(c)) => bal.cfg.figure = c,
+                        Some(Cmd::Kick) => {
+                            if bal.phase() != Phase::Balance {
+                                emit(Event::Status("flick: put the ball on the paddle first".into()));
+                            } else if plant.kind() == "sim" {
+                                // A direction that differs from kick to kick, without a random-number crate.
+                                let a = t0.elapsed().as_secs_f64() * 7.3;
+                                plant.kick_ball(Vector2::new(a.cos(), a.sin()) * bal.cfg.flick.speed_mm_s);
+                                flick.start(t0.elapsed().as_secs_f64(), 0.0);
+                                emit(Event::Status(format!("flick: kicked the ball at {:.0} mm/s", bal.cfg.flick.speed_mm_s)));
+                            } else {
+                                emit(Event::Status("flick the ball with a finger: the recovery is timed by itself".into()));
+                            }
+                        }
                         Some(Cmd::Throw) => {
                             if bal.phase() != Phase::Balance {
                                 emit(Event::Status("throw: put the ball on the paddle first".into()));
@@ -271,6 +294,16 @@ pub async fn run_loop<P: Plant>(
                     throw_in = Some(0.0);
                 }
             }
+            // Flick test: time the recovery after a burst of speed. Not while a figure moves the target.
+            if tele.phase != Phase::Balance || fig != Figure::Off || throw_at.is_some() || matches!(action, Action::ReturnToLevel(_)) {
+                if flick.recovering() && fig == Figure::Off && throw_at.is_none() {
+                    emit(Event::Status("flick: the ball was lost".into()));
+                }
+                flick.reset();
+            } else if let Some(r) = flick.update(t0.elapsed().as_secs_f64(), (tele.pos - tele.target).norm(), tele.vel.norm(), &bal.cfg.flick) {
+                emit(Event::Status(format!("flick: recovered in {:.1} s, peak {:.0} mm from the target", r.time_s, r.peak_mm)));
+                last_recovery = Some(r);
+            }
             match &action {
                 Action::Hold => {}
                 Action::SendWrist(g) => plant.send_wrist(*g).await?,
@@ -302,6 +335,8 @@ pub async fn run_loop<P: Plant>(
                 control: bal.cfg.control.clone(),
                 throw_in,
                 figure: fig,
+                recovering: flick.recovering(),
+                recovery: last_recovery,
             };
             log.write(&snap)?;
             if let Some(e) = &snap.tele.event {
