@@ -110,3 +110,10 @@ abort_load = 950            # stop if a joint's load (0..1000) stays above this
 timeout_factor = 3.0        # stop if the move takes this many times longer than planned
 torque_limit = 1000         # servo torque limit during the throw (restored afterwards)
 record_after_s = 0.4        # keep logging this long after the move
+
+# ------------------------------------------------------------------------------------------------------------
+# Roll the ball along a figure (optional). Balance screen: `f` cycles circle, figure of eight, off.
+[figure]
+radius_mm = 20.0            # size of the figure (at most 30)
+period_s = 8.0              # seconds for one lap; shorter is faster and the ball strays further from the line
+max_tilt_deg = 4.0          # gentle tilt limit while following a figure

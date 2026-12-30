@@ -28,6 +28,7 @@ pub struct Config {
     pub safety: Safety,
     pub system: SystemConfig,
     pub throw: ThrowConfig,
+    pub figure: FigureConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,6 +329,24 @@ impl Default for ThrowConfig {
             torque_limit: 1000,
             record_after_s: 0.4,
         }
+    }
+}
+
+/// Rolling the ball along a figure (Balance screen `f`). See `figure.rs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FigureConfig {
+    /// Size of the figure: how far from the centre the target goes (mm). At most `figure::MAX_RADIUS_MM`.
+    pub radius_mm: f64,
+    /// Seconds for one lap. Shorter = faster, and the ball strays further from the line.
+    pub period_s: f64,
+    /// Max blade tilt while following a figure (deg): gentle, so the ball is not flung off.
+    pub max_tilt_deg: f64,
+}
+
+impl Default for FigureConfig {
+    fn default() -> Self {
+        Self { radius_mm: 20.0, period_s: 8.0, max_tilt_deg: 4.0 }
     }
 }
 

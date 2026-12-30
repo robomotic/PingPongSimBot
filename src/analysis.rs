@@ -114,6 +114,9 @@ pub struct RunStats {
     pub kp: Option<f64>,
     pub kd: Option<f64>,
     pub slop: Option<[f64; 3]>,
+    /// Median distance between the ball and the point it was held at (mm). Differs from `median_mm` when the
+    /// ball followed a figure or a throw aim. None for logs without the target columns.
+    pub off_target_mm: Option<f64>,
 }
 
 struct Table {
@@ -211,6 +214,10 @@ pub fn analyze(path: &Path) -> Result<RunStats> {
     let quiet = (0..r.len()).filter(|&i| r[i] < db && vx.get(i).unwrap_or(&0.0).hypot(*vy.get(i).unwrap_or(&0.0)) < 10.0).count();
     st.deadband_pct = 100.0 * quiet as f64 / r.len().max(1) as f64;
     st.found_pct = 100.0 * mean(&w("found").unwrap_or_default());
+    if let (Some(tx), Some(ty)) = (w("tx"), w("ty")) {
+        let d: Vec<f64> = (0..bx.len().min(tx.len())).map(|i| (bx[i] - tx[i]).hypot(by[i] - ty[i])).collect();
+        st.off_target_mm = Some(median(&d));
+    }
     st.kp = w("kp").map(|v| median(&v));
     st.kd = w("kd").map(|v| median(&v));
     st.slop = match (w("bl5"), w("bl6"), w("bl7")) {

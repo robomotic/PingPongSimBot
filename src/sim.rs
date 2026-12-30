@@ -321,4 +321,50 @@ mod tests {
         let median = offsets[offsets.len() / 2];
         assert!(median < 30.0, "median offset {median:.1} mm");
     }
+
+    /// The controller rolls the simulated ball round a circle for 20 s and stays near the line.
+    #[test]
+    fn controller_follows_a_circle() {
+        use crate::figure::{point, Figure};
+        let cfg = Config::example();
+        let mut sim = SimPlant::new(&cfg, SimParams::default(), 3).unwrap();
+        let level = cfg.level().unwrap();
+        sim.cmd.copy_from_slice(&level[..7]);
+        let w = wrist_of(&level).map(|t| t as f64);
+        sim.target = w;
+        sim.present = w;
+        sim.place_ball();
+        let mut bal = Balancer::new(cfg.clone()).unwrap();
+        let t0 = Instant::now();
+        let dt = 1.0 / sim.params.fps;
+        let (radius, period) = (20.0, 8.0);
+        let mut off_line = Vec::new();
+        for i in 0..(29 * 25) {
+            sim.step();
+            let mut det = sim.detection();
+            det.t = t0 + Duration::from_secs_f64(dt * i as f64);
+            let lap_t = i as f64 * dt - 5.0; // 5 s to settle at the centre first
+            if lap_t >= 0.0 {
+                let (pos, vel) = point(Figure::Circle, radius * (lap_t / 2.0).min(1.0), period, lap_t / period);
+                bal.set_moving_target(pos, vel, cfg.figure.max_tilt_deg.to_radians());
+            }
+            let (action, tele) = bal.on_frame(&det, wrist_of(&sim.cmd));
+            match action {
+                Action::SendWrist(g) => {
+                    for (k, &j) in WRIST.iter().enumerate() {
+                        sim.cmd[j] = g[k];
+                    }
+                }
+                Action::ReturnToLevel(m) => panic!("lost the ball at frame {i}: {m}"),
+                Action::Hold => {}
+            }
+            if lap_t > 4.0 {
+                off_line.push((tele.pos - tele.target).norm());
+            }
+        }
+        off_line.sort_by(|a, b| a.total_cmp(b));
+        let median = off_line[off_line.len() / 2];
+        println!("median distance from the line: {median:.1} mm");
+        assert!(median < 15.0, "median distance from the line {median:.1} mm");
+    }
 }

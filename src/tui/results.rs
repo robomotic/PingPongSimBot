@@ -119,6 +119,7 @@ impl ResultsScreen {
             ("run length (s)", |s| Some(s.duration_s), None, 0),
             ("offset median (mm)", |s| Some(s.median_mm), Some(true), 1),
             ("offset p95 (mm)", |s| Some(s.p95_mm), Some(true), 1),
+            ("off the target (mm)", |s| s.off_target_mm, Some(true), 1),
             ("time < 10 mm (%)", |s| Some(s.under10_pct), Some(false), 0),
             ("wobble x (Hz)", |s| Some(s.osc_x.0), None, 2),
             ("wobble x (± mm)", |s| Some(s.osc_x.1), Some(true), 1),

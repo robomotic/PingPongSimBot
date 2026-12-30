@@ -108,6 +108,8 @@ pub struct Telemetry {
     /// Filtered position / velocity (mm, mm/s).
     pub pos: Vector2<f64>,
     pub vel: Vector2<f64>,
+    /// Where the controller is holding the ball (blade mm): the centre, a throw aim, or a point on a figure.
+    pub target: Vector2<f64>,
     /// Commanded blade tilt (rad, blade frame) and solver tilt (u, v).
     pub tilt: Vector2<f64>,
     pub uv: Vector2<f64>,
@@ -135,6 +137,8 @@ pub struct Balancer {
     longest: f64,
     /// Where the controller holds the ball (blade mm). The centre, except while aiming a throw.
     target: Vector2<f64>,
+    /// How fast the target itself moves (mm/s): zero, except while following a figure.
+    target_vel: Vector2<f64>,
     /// Tilt cap while steering to a target away from the centre (rad).
     target_max_tilt: Option<f64>,
 }
@@ -170,6 +174,7 @@ impl Balancer {
             balance_start: None,
             longest: 0.0,
             target: Vector2::zeros(),
+            target_vel: Vector2::zeros(),
             target_max_tilt: None,
         })
     }
@@ -201,7 +206,17 @@ impl Balancer {
             self.pid.reset_integral();
         }
         self.target = t;
+        self.target_vel = Vector2::zeros();
         self.target_max_tilt = (t.norm() > 1e-9).then(|| self.cfg.throw.aim_max_tilt_deg.to_radians());
+    }
+
+    /// Follow a target that moves (a figure): call every frame with where it is now and how fast it moves.
+    /// The brake then acts on the ball's speed *relative to the target*, so it does not fight the motion.
+    /// Unlike [`Self::set_target`], the integral is kept: the target only moves a little each frame.
+    pub fn set_moving_target(&mut self, pos: Vector2<f64>, vel: Vector2<f64>, max_tilt_rad: f64) {
+        self.target = pos;
+        self.target_vel = vel;
+        self.target_max_tilt = Some(max_tilt_rad);
     }
 
     pub fn target(&self) -> Vector2<f64> {
@@ -277,7 +292,7 @@ impl Balancer {
                     let ahead = c.control.predict_ms / 1e3;
                     let p = self.filt.predict(ahead, accel);
                     let v = self.filt.vel + accel * ahead;
-                    let mut blade_tilt = self.pid.step(p - self.target, v, dt);
+                    let mut blade_tilt = self.pid.step(p - self.target, v - self.target_vel, dt);
                     if let Some(m) = self.target_max_tilt {
                         if blade_tilt.norm() > m {
                             blade_tilt *= m / blade_tilt.norm();
@@ -304,6 +319,7 @@ impl Balancer {
             detect_ms: det.detect_ms,
             pos: self.filt.pos,
             vel: self.filt.vel,
+            target: self.target,
             tilt: self.pid.out,
             uv: self.uv,
             balance_s: self.balance_start.map_or(0.0, |s| det.t.saturating_duration_since(s).as_secs_f64()),
@@ -311,5 +327,26 @@ impl Balancer {
             event,
         };
         (action, tele)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The throw aim keeps working as before figures were added: a fixed target, capped by the throw's tilt limit.
+    #[test]
+    fn a_throw_aim_is_a_fixed_target_with_the_throw_tilt_cap() {
+        let cfg = Config::example();
+        let mut bal = Balancer::new(cfg.clone()).unwrap();
+        bal.set_target(Vector2::new(0.0, 20.0));
+        assert_eq!(bal.target(), Vector2::new(0.0, 20.0));
+        assert_eq!(bal.target_vel, Vector2::zeros());
+        assert_eq!(bal.target_max_tilt, Some(cfg.throw.aim_max_tilt_deg.to_radians()));
+        // A figure in between must not leave its velocity or cap behind.
+        bal.set_moving_target(Vector2::new(5.0, 0.0), Vector2::new(0.0, 30.0), 0.01);
+        bal.set_target(Vector2::zeros());
+        assert_eq!(bal.target_vel, Vector2::zeros());
+        assert_eq!(bal.target_max_tilt, None);
     }
 }
