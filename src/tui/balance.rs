@@ -2,7 +2,8 @@
 
 use super::Ctx;
 use crate::analysis::{detrend, dominant_freq, lag_samples, mean, median, percentile};
-use crate::balance::{run_loop, Balancer, Cmd, Event, Phase, Snapshot, Summary};
+use crate::balance::{Balancer, Phase};
+use crate::run::{run_loop, Cmd, Event, Snapshot, Summary};
 use crate::config::{Config, ControlConfig};
 use crate::sim::{SimParams, SimPlant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -225,17 +226,7 @@ impl BalanceScreen {
     /// Config for this run: the user's config with the UI's gains. In simulation, missing poses and calibrations
     /// come from the built-in example (the real arm's values).
     fn run_config(&self, ctx: &Ctx) -> Config {
-        let mut cfg = ctx.cfg.clone();
-        if ctx.sim {
-            let ex = Config::example();
-            if cfg.poses.level.is_none() {
-                cfg.poses = ex.poses.clone();
-            }
-            if cfg.camera.homography.is_none() || cfg.camera.axes.is_none() {
-                cfg.camera.homography = ex.camera.homography;
-                cfg.camera.axes = ex.camera.axes;
-            }
-        }
+        let mut cfg = if ctx.sim { ctx.cfg.for_simulation() } else { ctx.cfg.clone() };
         cfg.control = self.control.clone();
         cfg.throw.aim_y_mm = self.aim;
         cfg
@@ -266,7 +257,7 @@ impl BalanceScreen {
                     #[cfg(target_os = "linux")]
                     {
                         let _ = ev_tx.send(Event::Status("opening the bus and the camera...".into()));
-                        let mut p = crate::balance::RealPlant::open(&cfg).await?;
+                        let mut p = crate::plant::RealPlant::open(&cfg).await?;
                         run_loop(&mut p, bal, &dir, &mut ctx_rx, emit).await
                     }
                     #[cfg(not(target_os = "linux"))]

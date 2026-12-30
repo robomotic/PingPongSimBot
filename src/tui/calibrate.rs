@@ -1,6 +1,8 @@
-//! Calibrate screen: camera map (pixel → blade mm) wizard. The ball is placed on 5 marks; each is captured
-//! automatically once the ball has been still for ~1 s. No arm motion. (Axis calibration and the joint probe still use
-//! the `calib-axes` / `probe-joints` commands.)
+//! Calibrate screen. Two steps, in this order:
+//! 1. **Camera map** (pixel → blade mm): the ball is placed on 5 marks; each is captured automatically once the ball
+//!    has been still for ~1 s. No arm motion.
+//! 2. **Axes** (`t`, needs ARMED): the wrist tilts a little along each solver axis and the screen measures which way
+//!    the ball rolls. The engine is `crate::calib`.
 
 use super::camview::{self, SimBall};
 use super::Ctx;
@@ -95,18 +97,8 @@ impl CalibrateScreen {
     }
 
     fn start_axes(&mut self, ctx: &Ctx) {
-        let mut cfg = ctx.cfg.clone();
-        if ctx.sim {
-            let ex = Config::example();
-            if cfg.poses.level.is_none() {
-                cfg.poses = ex.poses.clone();
-            }
-            if cfg.camera.homography.is_none() {
-                cfg.camera.homography = ex.camera.homography;
-            }
-            // The simulator needs "true" axes to roll the ball; measuring them is the point of the exercise.
-            cfg.camera.axes = cfg.camera.axes.or(ex.camera.axes);
-        }
+        // The simulator needs "true" axes to roll the ball; measuring them is the point of the exercise.
+        let cfg = if ctx.sim { ctx.cfg.for_simulation() } else { ctx.cfg.clone() };
         if cfg.camera.homography.is_none() {
             self.msg = Some((false, "do the camera map first (Space)".into()));
             return;
@@ -129,7 +121,7 @@ impl CalibrateScreen {
                     #[cfg(target_os = "linux")]
                     {
                         emit(AxesEvent::Status("opening the bus and the camera...".into()));
-                        let mut p = crate::balance::RealPlant::open_with(&cfg, false, true).await?;
+                        let mut p = crate::plant::RealPlant::open_with(&cfg, false, true).await?;
                         crate::calib::run(&mut p, &cfg, 3.0, &mut crx, &mut emit).await
                     }
                     #[cfg(not(target_os = "linux"))]
@@ -361,7 +353,7 @@ impl CalibrateScreen {
                 match res {
                     Ok(c) => {
                         ctx.cfg.camera = c.camera;
-                        self.msg = Some((true, "saved the camera map; the axes calibration was cleared (run calib-axes next)".into()));
+                        self.msg = Some((true, "saved the camera map; the axes calibration was cleared (press t to redo it)".into()));
                         self.stage = Stage::Setup;
                     }
                     Err(e) => self.msg = Some((false, format!("save failed: {e:#}"))),
