@@ -1,5 +1,4 @@
 //! Pose screen: every joint live, move one at a time with the arrows, go to / save level and rest, set the grip.
-//! Replaces `jog` and `grip`.
 
 use super::device::{self, DevCmd, DevMsg, Device};
 use super::Ctx;

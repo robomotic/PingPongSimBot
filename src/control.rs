@@ -6,7 +6,7 @@ use nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
 /// Hollow-shell ball rolling without slip: a = g sin(theta) / (1 + 2/3) = 0.6 g theta. In mm/s^2 per rad.
 pub const BALL_ACCEL_PER_RAD: f64 = 0.6 * 9810.0;
 
-/// `calib-axes` result: column k = ball acceleration (mm/s^2, blade frame) per BALL_ACCEL_PER_RAD and per rad of
+/// Result of the axis calibration (`calib.rs`): column k = ball acceleration (mm/s^2, blade frame) per BALL_ACCEL_PER_RAD and per rad of
 /// tilt along solver axis k. Ideally a rotation (or reflection); its scale absorbs rolling friction and map errors.
 #[derive(Debug, Clone, Copy)]
 pub struct AxesMap(pub Matrix2<f64>);

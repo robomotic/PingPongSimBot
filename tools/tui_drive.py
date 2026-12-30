@@ -10,7 +10,7 @@ KEYS: up down left right enter esc space tab ctrl-c, or a literal character.
 
 Example (simulation: open Balance, start, place the ball, watch 10 s, snapshot, Ctrl-C):
   cargo build && python3 tools/tui_drive.py 130 44 "k:enter;k:space;w:2.5;k:b;w:10;s:balancing;k:ctrl-c;w:3;x:exit" \
-      -- ./target/debug/paddle-balance -c /tmp/none.toml tui --sim --log-dir /tmp/sim_logs
+      -- ./target/debug/paddle-balance -c /tmp/none.toml --sim --log-dir /tmp/sim_logs
 """
 import fcntl
 import os

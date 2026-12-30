@@ -2,7 +2,8 @@
 
 use super::Ctx;
 use crate::analysis::{detrend, dominant_freq, lag_samples, mean, median, percentile};
-use crate::balance::{run_loop, Balancer, Cmd, Event, Phase, Snapshot, Summary};
+use crate::balance::{Balancer, Phase};
+use crate::run::{run_loop, Cmd, Event, Snapshot, Summary};
 use crate::config::{Config, ControlConfig};
 use crate::sim::{SimParams, SimPlant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -18,26 +19,28 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-pub const HELP: [&str; 19] = [
+pub const HELP: [&str; 21] = [
     "Space        start (real arm: needs ARMED) · while running: pause / resume (holds level)",
     "Esc          stop: the arm returns to its start pose · when stopped: back to Home",
     "b            simulation: put a ball on the paddle",
-    "↑ ↓          choose a parameter in the tuning panel",
-    "← →          change it (applied live while running)",
-    "+ / -        coarse / fine steps",
-    "0 1 2        profiles: 0 first run · 1 test A (kd 0.002) · 2 test B (+ slop compensation)",
+    "↑ ↓          choose a setting in the tuning panel (its meaning is shown under the list)",
+    "← →          change it (applied live while running)       + / -   coarse / fine steps",
+    "0 1 2        presets: 0 weak brake · 1 strong brake · 2 strong brake + slop (the default)",
     "s            save the tuning to paddle.toml ([control] only)",
     "Enter        after a run: open it in Results",
     "a            ARM / disarm the real arm",
-    "t            THROW the ball back (needs ARMED and a balancing ball): 2 s countdown, then a fast flip to the",
-    "             taught end pose ([throw] in paddle.toml) and back to level. Any key cancels the countdown.",
-    "             It throws when the countdown ends, wherever the ball is (throw.require_aim = true: wait for the aim).",
-    "[ ]          throw aim: where on the blade the ball is thrown from (5 mm steps, ±25 mm). Toward the handle (-) throws",
-    "             further, toward the far edge (+) a short high lob. Shown as a cyan + on the blade; s saves it.",
     "",
     "Blade view: grey = blade (Ø150), red = edge limit, dim = deadband, orange = ball, yellow = trail, magenta = tilt.",
     "Up = far side of the blade (away from the gripper), down = handle.",
     "Statistics cover the last 10 s of balancing.",
+    "",
+    "Throw the ball back (optional):",
+    "t            needs ARMED and a balancing ball: 2 s countdown, then a fast flip to the taught end pose",
+    "             ([throw] in paddle.toml) and back to level. Any key cancels the countdown.",
+    "             It throws when the countdown ends, wherever the ball is (throw.require_aim = true: wait for the aim).",
+    "[ ]          throw aim: where on the blade the ball is thrown from (5 mm steps, ±25 mm). Toward the handle (-) throws",
+    "             further, toward the far edge (+) a short high lob. Shown as a cyan + on the blade; s saves it.",
+    "",
 ];
 
 pub enum Nav {
@@ -46,6 +49,7 @@ pub enum Nav {
     Results(Option<PathBuf>),
 }
 
+/// One line of the tuning panel: a setting of [`ControlConfig`], how to step it, and what it does in plain words.
 #[derive(Clone, Copy)]
 struct Param {
     name: &'static str,
@@ -53,50 +57,70 @@ struct Param {
     fine: f64,
     coarse: f64,
     digits: usize,
+    get: fn(&ControlConfig) -> f64,
+    set: fn(&mut ControlConfig, f64),
+    /// Shown under the list while the setting is selected.
+    what: &'static str,
 }
+
+/// The first `BASIC` settings are the ones to start with; the rest are listed under "advanced".
+const BASIC: usize = 2;
 
 const PARAMS: [Param; 9] = [
-    Param { name: "kp", unit: "rad/mm", fine: 0.0001, coarse: 0.0005, digits: 4 },
-    Param { name: "kd", unit: "rad·s/mm", fine: 0.0001, coarse: 0.0005, digits: 4 },
-    Param { name: "ki", unit: "rad/mm·s", fine: 0.0001, coarse: 0.0005, digits: 4 },
-    Param { name: "slop M5", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0 },
-    Param { name: "slop M6", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0 },
-    Param { name: "slop M7", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0 },
-    Param { name: "deadband", unit: "mm", fine: 0.5, coarse: 2.0, digits: 1 },
-    Param { name: "max tilt", unit: "deg", fine: 0.5, coarse: 2.0, digits: 1 },
-    Param { name: "look-ahead", unit: "ms", fine: 10.0, coarse: 30.0, digits: 0 },
+    Param {
+        name: "kp", unit: "rad/mm", fine: 0.0001, coarse: 0.0005, digits: 4,
+        get: |c| c.kp, set: |c, v| c.kp = v,
+        what: "Push back: tilt per mm the ball is off centre. Too low: the ball drifts away. Too high: it overshoots and swings.",
+    },
+    Param {
+        name: "kd", unit: "rad·s/mm", fine: 0.0001, coarse: 0.0005, digits: 4,
+        get: |c| c.kd, set: |c, v| c.kd = v,
+        what: "Brake: tilt per mm/s of ball speed. Too low: the ball swings. Too high: the wrist jitters, and the servo delay makes it swing again.",
+    },
+    Param {
+        name: "ki", unit: "rad/mm·s", fine: 0.0001, coarse: 0.0005, digits: 4,
+        get: |c| c.ki, set: |c, v| c.ki = v,
+        what: "Slowly cancels a steady offset (the ball resting off centre, always on the same side). 0 = off.",
+    },
+    Param {
+        name: "deadband", unit: "mm", fine: 0.5, coarse: 2.0, digits: 1,
+        get: |c| c.deadband_mm, set: |c, v| c.deadband_mm = v,
+        what: "A slow ball this close to the centre is left alone. Bigger: calmer wrist, looser hold.",
+    },
+    Param {
+        name: "look-ahead", unit: "ms", fine: 10.0, coarse: 30.0, digits: 0,
+        get: |c| c.predict_ms, set: |c, v| c.predict_ms = v.min(400.0),
+        what: "Act on where the ball will be this many ms from now, to make up for the camera and servo delay.",
+    },
+    Param {
+        name: "max tilt", unit: "deg", fine: 0.5, coarse: 2.0, digits: 1,
+        get: |c| c.max_tilt_deg, set: |c, v| c.max_tilt_deg = v.clamp(1.0, 15.0),
+        what: "The largest tilt the controller may use. Lower is gentler, but a fast ball may get away.",
+    },
+    Param {
+        name: "slop M5", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
+        get: |c| c.backlash_ticks[0], set: |c, v| c.backlash_ticks[0] = v,
+        what: SLOP,
+    },
+    Param {
+        name: "slop M6", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
+        get: |c| c.backlash_ticks[1], set: |c, v| c.backlash_ticks[1] = v,
+        what: SLOP,
+    },
+    Param {
+        name: "slop M7", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
+        get: |c| c.backlash_ticks[2], set: |c, v| c.backlash_ticks[2] = v,
+        what: SLOP,
+    },
 ];
 
-fn get(c: &ControlConfig, i: usize) -> f64 {
-    match i {
-        0 => c.kp,
-        1 => c.kd,
-        2 => c.ki,
-        3..=5 => c.backlash_ticks[i - 3],
-        6 => c.deadband_mm,
-        7 => c.max_tilt_deg,
-        _ => c.predict_ms,
-    }
-}
+const SLOP: &str = "Play in this wrist joint's gears. When the joint reverses, its goal goes this much further to take the play up. 0 = off.";
 
-fn set(c: &mut ControlConfig, i: usize, v: f64) {
-    let v = v.max(0.0);
-    match i {
-        0 => c.kp = v,
-        1 => c.kd = v,
-        2 => c.ki = v,
-        3..=5 => c.backlash_ticks[i - 3] = v,
-        6 => c.deadband_mm = v,
-        7 => c.max_tilt_deg = v.clamp(1.0, 15.0),
-        _ => c.predict_ms = v.min(400.0),
-    }
-}
-
-/// (name, kp, kd, slop). Only these fields are changed by a profile.
+/// Presets on the keys 0, 1, 2: (name, kp, kd, slop). A preset changes only these fields.
 const PROFILES: [(&str, f64, f64, [f64; 3]); 3] = [
-    ("first run", 0.0017, 0.0008, [0.0, 0.0, 0.0]),
-    ("test A", 0.0017, 0.002, [0.0, 0.0, 0.0]),
-    ("test B", 0.0017, 0.002, [4.0, 16.0, 6.0]),
+    ("weak brake", 0.0017, 0.0008, [0.0, 0.0, 0.0]),
+    ("strong brake", 0.0017, 0.002, [0.0, 0.0, 0.0]),
+    ("strong brake + slop", 0.0017, 0.002, [4.0, 16.0, 6.0]),
 ];
 
 fn profile_name(c: &ControlConfig) -> Option<&'static str> {
@@ -225,17 +249,7 @@ impl BalanceScreen {
     /// Config for this run: the user's config with the UI's gains. In simulation, missing poses and calibrations
     /// come from the built-in example (the real arm's values).
     fn run_config(&self, ctx: &Ctx) -> Config {
-        let mut cfg = ctx.cfg.clone();
-        if ctx.sim {
-            let ex = Config::example();
-            if cfg.poses.level.is_none() {
-                cfg.poses = ex.poses.clone();
-            }
-            if cfg.camera.homography.is_none() || cfg.camera.axes.is_none() {
-                cfg.camera.homography = ex.camera.homography;
-                cfg.camera.axes = ex.camera.axes;
-            }
-        }
+        let mut cfg = if ctx.sim { ctx.cfg.for_simulation() } else { ctx.cfg.clone() };
         cfg.control = self.control.clone();
         cfg.throw.aim_y_mm = self.aim;
         cfg
@@ -266,7 +280,7 @@ impl BalanceScreen {
                     #[cfg(target_os = "linux")]
                     {
                         let _ = ev_tx.send(Event::Status("opening the bus and the camera...".into()));
-                        let mut p = crate::balance::RealPlant::open(&cfg).await?;
+                        let mut p = crate::plant::RealPlant::open(&cfg).await?;
                         run_loop(&mut p, bal, &dir, &mut ctx_rx, emit).await
                     }
                     #[cfg(not(target_os = "linux"))]
@@ -385,9 +399,9 @@ impl BalanceScreen {
             KeyCode::Left | KeyCode::Right => {
                 let p = PARAMS[self.sel];
                 let d = step(&p, self.coarse || k.modifiers.contains(KeyModifiers::SHIFT));
-                let v = get(&self.control, self.sel) + if k.code == KeyCode::Right { d } else { -d };
+                let v = (p.get)(&self.control) + if k.code == KeyCode::Right { d } else { -d };
                 let r = 10f64.powi(p.digits as i32 + 1);
-                set(&mut self.control, self.sel, (v * r).round() / r);
+                (p.set)(&mut self.control, ((v * r).round() / r).max(0.0));
                 self.apply_control();
             }
             KeyCode::Char('+') | KeyCode::Char('=') => self.coarse = true,
@@ -398,7 +412,7 @@ impl BalanceScreen {
                 self.control.kd = kd;
                 self.control.backlash_ticks = sl;
                 self.apply_control();
-                self.msg(format!("profile: {name}"));
+                self.msg(format!("preset: {name}"));
             }
             KeyCode::Char('s') => {
                 let res = Config::load(&ctx.cfg_path).and_then(|mut c| {
@@ -485,7 +499,7 @@ impl BalanceScreen {
                 v
             }
         };
-        v.extend([("↑↓", "param"), ("←→", "change"), ("0/1/2", "profile"), ("s", "save"), ("?", "help")]);
+        v.extend([("↑↓", "param"), ("←→", "change"), ("0/1/2", "preset"), ("s", "save"), ("?", "help")]);
         v
     }
 
@@ -496,7 +510,7 @@ impl BalanceScreen {
         let [top, spark, bottom] = Layout::vertical([Constraint::Min(16), Constraint::Length(4), Constraint::Length(status_h)]).areas(area);
         let blade_w = (top.height.saturating_sub(0) * 2 + 2).min(top.width / 2);
         let [blade, right] = Layout::horizontal([Constraint::Length(blade_w), Constraint::Min(30)]).areas(top);
-        let [tune, stats] = Layout::vertical([Constraint::Length(PARAMS.len() as u16 + 3), Constraint::Min(0)]).areas(right);
+        let [tune, stats] = Layout::vertical([Constraint::Length(PARAMS.len() as u16 + 9), Constraint::Min(0)]).areas(right);
         self.draw_blade(f, blade);
         self.draw_tuning(f, tune);
         self.draw_stats(f, stats, ctx);
@@ -573,9 +587,13 @@ impl BalanceScreen {
     }
 
     fn draw_tuning(&self, f: &mut Frame, area: Rect) {
-        let mut lines = Vec::new();
+        let dim = Style::new().fg(Color::DarkGray);
+        let mut lines = vec![Line::from(Span::styled(" start here", dim))];
         for (i, p) in PARAMS.iter().enumerate() {
-            let v = get(&self.control, i);
+            if i == BASIC {
+                lines.push(Line::from(Span::styled(" advanced", dim)));
+            }
+            let v = (p.get)(&self.control);
             let sel = i == self.sel;
             let val = format!("{:>9.*}", p.digits, v);
             let style = if sel { Style::new().fg(Color::Black).bg(Color::Cyan).bold() } else { Style::new() };
@@ -597,14 +615,17 @@ impl BalanceScreen {
         ]));
         lines.push(Line::from(Span::styled(
             format!(
-                "   step {}   profile {}",
+                "   step {}   preset {}",
                 if self.coarse { "coarse (+)" } else { "fine (-)" },
                 profile_name(&self.control).unwrap_or("custom")
             ),
             Style::new().fg(Color::DarkGray),
         )));
+        // What the selected setting does, in plain words.
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(format!(" {}", PARAMS[self.sel].what), Style::new().fg(Color::Cyan))));
         let title = if self.dirty { " live tuning · unsaved (s) " } else { " live tuning " };
-        f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title)), area);
+        f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).block(Block::bordered().title(title)), area);
     }
 
     fn draw_stats(&self, f: &mut Frame, area: Rect, ctx: &Ctx) {

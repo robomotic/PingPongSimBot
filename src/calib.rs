@@ -1,7 +1,8 @@
 //! Axis calibration on any [`Plant`]: tilt the blade 3° along each solver axis (u, v) and measure which way, and how
-//! fast, the ball rolls. Same procedure as the `calib-axes` command, but event-driven for the full-screen app.
+//! fast, the ball rolls. Event-driven, for the Calibrate screen.
 
-use crate::balance::{Plant, WristCtl};
+use crate::balance::WristCtl;
+use crate::plant::Plant;
 use crate::config::Config;
 use crate::control::{fit_acceleration, AxesMap, BALL_ACCEL_PER_RAD};
 use crate::estimator::Homography;

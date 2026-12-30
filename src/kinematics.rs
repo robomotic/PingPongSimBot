@@ -8,7 +8,7 @@
 //! The blade frame is defined at the taught level pose: g0 = gravity seen from the gripper there (the blade normal),
 //! and u, v are any orthonormal pair perpendicular to g0. The "tilt" of a pose is the in-plane part of gravity,
 //! (g.u, g.v), which is what makes the ball accelerate (a = 0.6 g * tilt for a hollow ball). How u, v line up with
-//! the camera's blade axes is measured once by `calib-axes`, so the paddle's mounting angle need not be known.
+//! the camera's blade axes is measured once by the axis calibration (`calib.rs`), so the paddle's mounting angle need not be known.
 
 use nalgebra::{Matrix2, Matrix2x3, Matrix3, Matrix3x2, Rotation3, Unit, Vector2, Vector3};
 

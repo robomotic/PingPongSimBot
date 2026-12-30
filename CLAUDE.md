@@ -48,8 +48,9 @@ Sibling repo: robomotic/ElRobotSysId (servo system ID for the MuJoCo model).
 ## Working agreements with the user
 - **Never move the arm without the user's explicit OK** at the time, and say exactly which joints move and by how much. The
   user may be away. Read-only commands (`scan`, `vision-test`, reading positions) are fine.
-- The user runs the interactive commands (`jog`, `grip`, `calib-*`, `probe-joints`, `run`) in their own SSH terminal and
-  pastes the output.
+- The user runs anything that moves the arm (the app, `run`, `probe-joints`) in their own SSH terminal and pastes the
+  output. The old line commands `jog`, `grip`, `calib-camera`, `calib-axes` were removed on 2026-12-29: the Pose and
+  Calibrate screens replace them.
 - Prefer plain explanations with tables; the user likes visual TUIs over line prompts.
 - Robot control work: say what will move before it moves.
 - Build on the Pi with `cargo build --release` (incremental builds take about 30–110 s). Long builds: run them with
@@ -63,7 +64,7 @@ read-only bus check), **Pose** (joints + gripper; replaces jog and grip; safety.
 preview, detector view, live HSV/exposure tuning), **Calibrate** (camera-map wizard with auto-capture). Screenshots in docs/screenshots (regenerate with tools/tui_drive.py `p:` steps; locally pyte lives in
 the pyenv env `~/.pyenv/versions/antifake/bin/python3`).
 Axis calibration is in Calibrate too (`t`, ARMED; engine in src/calib.rs, runs on any Plant). Next: joint probe in
-Calibrate (optional) → System ID in ElRobotSysId
+Calibrate (optional; until then it is the line command `probe-joints`) → System ID in ElRobotSysId
 (needs the table safety area first: ElRobotSysId issue #1). Nothing new has run on the real arm yet: first real session
 should walk through every screen with the user watching.
 - Camera: `vision::Camera` handle (real V4L2 thread or `start_sim_camera`), `Tuning` shared with the capture thread
@@ -71,9 +72,9 @@ should walk through every screen with the user watching.
   map and runs the real detector (flat-disc perspective bias ~2.5 mm near/far).
 - Pose uses `tui/device.rs`: a background task that owns the arm (real `Arm` or `SimArm`) and streams all 8 servo states at
   10 Hz. Leaving the screen drops it and releases the bus. Pose and Balance never own the bus at the same time.
-- Engine: `balance::Balancer` is pure (frame in → action + telemetry out). `balance::run_loop` drives any `Plant`
+- Engine: `balance::Balancer` is pure (frame in → action + telemetry out). `run::run_loop` drives any `Plant`
   (`RealPlant`, `sim::SimPlant`) and reports `Event`s; the CLI `run` and the TUI share it.
-- Test every screen in simulation: `paddle-balance tui --sim`, driven headless with `tools/tui_drive.py` (pyte). The user
+- Test every screen in simulation: `paddle-balance --sim`, driven headless with `tools/tui_drive.py` (pyte). The user
   said not to rebuild on the Pi unless asked: develop and test locally in sim.
 - Known gap: the simulator matches the real offset size but wobbles slower (0.27 Hz vs 0.95 Hz real). Refit it once the
   ElRobotSysId servo data exists.
@@ -110,9 +111,16 @@ Read-only register dump: a READ-packet script with `~/lrenv/bin/python` (pyseria
   runs branch `throw-back`.
 
 ## Code notes
-- `src/main.rs` re-exports the library modules (`use paddle_balance::{bus, …}`) so that `crate::bus` paths in `app.rs` work.
-- `vision::capture` and `app` are Linux-only (`cfg(target_os = "linux")`); other platforms build a stub binary.
-- Tests: `cargo test` (31 tests, including the throw planner in `throw.rs`, including `default_gains_balance_a_delayed_ball`, `controller_balances_the_simulated_ball`
+- Streamlined for teaching (2026-12-29): README is sim-first with a learning path; `examples/lesson1..3` are runnable
+  lessons; the reference material is in docs/app.md, docs/robot.md, docs/throw.md. Keep new docs in that plain style.
+- Engine in three files: `balance.rs` (brain: `Balancer`, `WristCtl`, pure), `plant.rs` (body: `Plant`, `RealPlant`,
+  `check_start_pose`), `run.rs` (loop: `run_loop`, `Cmd`, `Event`, `Snapshot`, `RunLog`). `sim.rs` is the second body.
+- `tui` and `cli` (was `app.rs`) are library modules; `src/main.rs` only parses arguments. `--sim` and `--log-dir` are
+  global options (`paddle-balance --sim`, `run --sim`; `tui --sim` still works).
+- `Config::for_simulation()` fills a missing level pose / camera map / axes from the built-in example.
+- `config/paddle.example.toml` is hand-commented and is compiled in (`Config::example()`): keep its values valid.
+- `vision::capture`, `cli` and `tui` are Linux-only (`cfg(target_os = "linux")`); other platforms build a stub binary.
+- Tests: `cargo test` (34 tests, including the throw planner in `throw.rs`, including `default_gains_balance_a_delayed_ball`, `controller_balances_the_simulated_ball`
   (the real engine on SimPlant), and `first_real_run_matches_the_python_analysis`).
 - `analysis::lag_samples` correlates frame-to-frame changes (raw signals saturate on drift); it gives 5/5/4 frames on the real run.
 - `bus.rs` is duplicated in ElRobotSysId. Keep fixes in sync, or extract a shared crate if it grows.

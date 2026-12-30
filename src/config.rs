@@ -1,16 +1,23 @@
-//! `paddle.toml`: every value the balancer needs, with defaults for the ElRobot follower and the v2 paddle.
-//! `jog`, `calib-camera` and `calib-axes` write their results back into this file.
+//! `paddle.toml`: every setting, with defaults for the ElRobot follower and the v2 paddle.
+//!
+//! Nobody has to write this file by hand: the app's screens save their part of it (Pose: `poses`; Calibrate:
+//! `camera.homography` and `camera.axes`; Camera: colour limits and exposure; Balance: `control`).
+//! `config/paddle.example.toml` is a commented copy with the values of the real arm.
+//!
+//! Units used everywhere: **ticks** are servo position steps (4096 per turn, so 1 tick = 0.088°); lengths on the
+//! blade are in mm from its centre; angles are in rad unless the name ends in `_deg`.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Motor IDs 1..=8 map to index 0..=7. M8 (gripper) is only written by `grip`, and at startup to hold the saved grip.
+/// Motor IDs 1..=8 map to index 0..=7. M8 (gripper) is only moved on the Pose screen, and at startup to hold the saved grip.
 pub const N_MOTORS: usize = 8;
 /// Wrist joints the controller moves (roll-pitch-roll).
 pub const WRIST: [usize; 3] = [4, 5, 6]; // M5, M6, M7
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One section of `paddle.toml` per field, in the order a session meets them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub bus: BusConfig,
@@ -21,101 +28,6 @@ pub struct Config {
     pub safety: Safety,
     pub system: SystemConfig,
     pub throw: ThrowConfig,
-}
-
-/// "Throw back" (Balance screen `t`, Pose screen preview). See `throw.rs` and tools/throw_sim.py.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ThrowConfig {
-    /// End pose of M1..M7: blade about upright, face toward the camera side. Taught on the Pose screen with `T`.
-    /// Default: the pose taught on 2026-11-20 (blade ~78 deg, simulated in MuJoCo).
-    pub end: Option<[u16; 7]>,
-    /// Fraction of full servo speed for a real throw. Below ~0.75 the ball hits the camera (simulation).
-    pub speed: f64,
-    /// Goal Speed register (steps/s) of the joint that moves furthest, at full speed. 3070 steps/s = 4.71 rad/s.
-    pub max_speed_steps: u16,
-    /// Acc register (unit 100 steps/s^2) of the joint that moves furthest, at full speed (1..254).
-    pub acc: u8,
-    /// Countdown after the key press (s).
-    pub delay_s: f64,
-    /// Where on the blade to throw from (mm along the handle axis; + = far edge, - = handle side). It sets the
-    /// distance: in MuJoCo -50 mm throws furthest (~2.6 m), 0 ~1.7 m, +40 a short high lob (~0.6 m). During the
-    /// countdown the balancer steers the ball there. Limited to ±`aim_limit_mm`.
-    pub aim_y_mm: f64,
-    /// Largest aim allowed (mm). Beyond ~25 mm the real balancer rarely holds the ball (2026-11-21 logs).
-    pub aim_limit_mm: f64,
-    /// Max blade tilt while steering the ball to the aim point (deg): keeps it from being flung off.
-    pub aim_max_tilt_deg: f64,
-    /// false (default): throw as soon as the countdown ends, wherever the ball is; the countdown still steers it toward
-    /// the aim. true: wait (up to `settle_timeout_s`) until the ball is within `release_mm` of the aim and slow, else
-    /// cancel.
-    pub require_aim: bool,
-    /// With `require_aim`: throw once the ball is within this radius of the aim point (mm) ...
-    pub release_mm: f64,
-    /// ... and slower than this (mm/s).
-    pub settle_speed_mm_s: f64,
-    /// Give up if the ball hasn't settled this long after the countdown (s).
-    pub settle_timeout_s: f64,
-    /// Time at the end pose before returning to level (s).
-    pub hold_s: f64,
-    /// Duration of the slow return to level (s).
-    pub return_s: f64,
-    /// Joints whose end goal is closer than this to the start (ticks) don't move (hand-teaching noise).
-    pub min_joint_ticks: u16,
-    /// How far each of M1..M7 may be from the level pose in the end pose (ticks). The throw is refused otherwise.
-    pub limit_ticks: [u16; 7],
-    /// Abort (hold where it is) if a moving joint's load stays above this (0..1000) for 3 reads in a row.
-    pub abort_load: i16,
-    /// Abort if the move hasn't finished after this many times the planned duration (+0.5 s).
-    pub timeout_factor: f64,
-    /// RAM Torque Limit (0..1000) of the moving joints during the throw; the old value is restored after.
-    /// The follower's servos ship at 500 (EEPROM Max Torque 500 = 50 %), which halved the throw. 0 = leave as is.
-    pub torque_limit: u16,
-    /// Keep logging servos and camera this long after the move (part of `hold_s`), to see the ball leave (s).
-    pub record_after_s: f64,
-}
-
-impl Default for ThrowConfig {
-    fn default() -> Self {
-        Self {
-            end: Some([1999, 1015, 1763, 3131, 1880, 1237, 2220]),
-            speed: 1.0,
-            max_speed_steps: 3070,
-            acc: 254,
-            delay_s: 2.0,
-            aim_y_mm: 0.0,
-            aim_limit_mm: 25.0,
-            aim_max_tilt_deg: 4.0,
-            require_aim: false,
-            release_mm: 8.0,
-            settle_speed_mm_s: 60.0,
-            settle_timeout_s: 4.0,
-            hold_s: 0.6,
-            return_s: 2.0,
-            min_joint_ticks: 20,
-            limit_ticks: [60, 60, 400, 300, 60, 800, 60],
-            abort_load: 950,
-            timeout_factor: 3.0,
-            torque_limit: 1000,
-            record_after_s: 0.4,
-        }
-    }
-}
-
-/// The Pi around the robot: the NormaCore station service and the wrist camera's USB identity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SystemConfig {
-    /// systemd unit of the NormaCore station (owns the bus and the camera while it runs).
-    pub station_service: String,
-    /// USB vendor ID of the wrist camera (U20CAM: 0c45), for re-attaching it to the kernel.
-    pub camera_usb_vendor: String,
-}
-
-impl Default for SystemConfig {
-    fn default() -> Self {
-        Self { station_service: "normacore-station".into(), camera_usb_vendor: "0c45".into() }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,11 +43,11 @@ pub struct BusConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Poses {
-    /// Rest pose ticks M1..M8. `run` refuses to start if the arm is far from it.
+    /// Rest pose ticks M1..M8 (Pose screen, `R`). A run only starts near rest or level.
     pub rest: Option<[u16; N_MOTORS]>,
-    /// Level pose ticks M1..M8 (paddle blade horizontal). Taught with `jog`.
+    /// Level pose ticks M1..M8 (paddle blade horizontal). Taught on the Pose screen (`L`).
     pub level: Option<[u16; N_MOTORS]>,
-    /// M8 (gripper) goal that squeezes the paddle firmly. Taught with `grip`.
+    /// M8 (gripper) goal that squeezes the paddle firmly. Taught on the Pose screen (`G`).
     pub grip: Option<u16>,
     /// Seconds for rest -> level and level -> rest moves.
     pub move_time_s: f64,
@@ -167,12 +79,12 @@ pub struct CameraConfig {
     pub hsv_high: [u8; 3],
     /// Minimum blob area in half-resolution pixels.
     pub min_area: u32,
-    /// Row-major 3x3 homography: full-res pixel -> blade mm. Set by `calib-camera`.
+    /// Row-major 3x3 homography: full-res pixel -> blade mm. Set on the Calibrate screen.
     pub homography: Option<[f64; 9]>,
     /// Only pixels that map inside this radius on the blade are searched.
     pub roi_radius_mm: f64,
     /// Ball-plane axes calibration (2x2, row-major): ball acceleration direction in blade mm
-    /// for a unit tilt along the solver's (u, v) axes. Set by `calib-axes`.
+    /// for a unit tilt along the solver's (u, v) axes. Set on the Calibrate screen (`t`).
     pub axes: Option<[f64; 4]>,
     /// Use only the directions of the measured axes (unit length). The measured magnitudes vary with the
     /// servos' backlash and the ball's start, so they make a poor gain; kp/kd set the gain instead.
@@ -188,14 +100,17 @@ pub struct ControlConfig {
     pub kd: f64,
     /// Tilt (rad) per mm*s of integrated offset.
     pub ki: f64,
+    /// Largest tilt the integral term may ask for (rad).
     pub i_limit_rad: f64,
+    /// Largest blade tilt the controller may ask for.
     pub max_tilt_deg: f64,
     /// Max change of commanded tilt per second.
     pub max_tilt_rate_deg_s: f64,
     /// No correction while the ball is inside this radius and slower than `deadband_speed_mm_s`.
     pub deadband_mm: f64,
     pub deadband_speed_mm_s: f64,
-    /// Alpha-beta filter gains.
+    /// Alpha-beta filter: how much of each new measurement goes into the position (`alpha`) and into the
+    /// velocity (`beta`). 1 = trust the camera fully, small = smoother but slower.
     pub alpha: f64,
     pub beta: f64,
     /// Look-ahead to compensate camera + bus delay.
@@ -214,10 +129,13 @@ pub struct ControlConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Safety {
-    /// Max distance of any joint from the rest pose at startup.
+    /// A run only starts if every joint is within this many ticks of the rest pose or of the level pose.
     pub start_tolerance_ticks: u16,
+    /// Ball not seen for this long: back to level and wait for a ball.
     pub ball_lost_s: f64,
+    /// Ball further than this from the centre: the same.
     pub edge_radius_mm: f64,
+    /// How long the loop waits for one camera frame before it checks its commands again (s).
     pub no_frame_s: f64,
     /// Frames in a row with a ball before balancing starts.
     pub ball_confirm_frames: u32,
@@ -226,21 +144,6 @@ pub struct Safety {
     pub pose_limit_ticks: [u16; 7],
     /// Gripper (M8) load at which the Pose screen backs the jaws off by itself (0..1000).
     pub grip_backoff_load: i16,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            bus: BusConfig::default(),
-            poses: Poses::default(),
-            joints: Joints::default(),
-            camera: CameraConfig::default(),
-            control: ControlConfig::default(),
-            safety: Safety::default(),
-            system: SystemConfig::default(),
-            throw: ThrowConfig::default(),
-        }
-    }
 }
 
 impl Default for BusConfig {
@@ -333,6 +236,101 @@ impl Default for Safety {
     }
 }
 
+/// The Pi around the robot: the NormaCore station service and the wrist camera's USB identity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemConfig {
+    /// systemd unit of the NormaCore station (owns the bus and the camera while it runs).
+    pub station_service: String,
+    /// USB vendor ID of the wrist camera (U20CAM: 0c45), for re-attaching it to the kernel.
+    pub camera_usb_vendor: String,
+}
+
+impl Default for SystemConfig {
+    fn default() -> Self {
+        Self { station_service: "normacore-station".into(), camera_usb_vendor: "0c45".into() }
+    }
+}
+
+/// "Throw back" (Balance screen `t`, Pose screen preview). See `throw.rs` and tools/throw_sim.py.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThrowConfig {
+    /// End pose of M1..M7: blade about upright, face toward the camera side. Taught on the Pose screen with `T`.
+    /// Default: the pose taught on 2026-11-20 (blade ~78 deg, simulated in MuJoCo).
+    pub end: Option<[u16; 7]>,
+    /// Fraction of full servo speed for a real throw. Below ~0.75 the ball hits the camera (simulation).
+    pub speed: f64,
+    /// Goal Speed register (steps/s) of the joint that moves furthest, at full speed. 3070 steps/s = 4.71 rad/s.
+    pub max_speed_steps: u16,
+    /// Acc register (unit 100 steps/s^2) of the joint that moves furthest, at full speed (1..254).
+    pub acc: u8,
+    /// Countdown after the key press (s).
+    pub delay_s: f64,
+    /// Where on the blade to throw from (mm along the handle axis; + = far edge, - = handle side). It sets the
+    /// distance: in MuJoCo -50 mm throws furthest (~2.6 m), 0 ~1.7 m, +40 a short high lob (~0.6 m). During the
+    /// countdown the balancer steers the ball there. Limited to ±`aim_limit_mm`.
+    pub aim_y_mm: f64,
+    /// Largest aim allowed (mm). Beyond ~25 mm the real balancer rarely holds the ball (2026-11-21 logs).
+    pub aim_limit_mm: f64,
+    /// Max blade tilt while steering the ball to the aim point (deg): keeps it from being flung off.
+    pub aim_max_tilt_deg: f64,
+    /// false (default): throw as soon as the countdown ends, wherever the ball is; the countdown still steers it toward
+    /// the aim. true: wait (up to `settle_timeout_s`) until the ball is within `release_mm` of the aim and slow, else
+    /// cancel.
+    pub require_aim: bool,
+    /// With `require_aim`: throw once the ball is within this radius of the aim point (mm) ...
+    pub release_mm: f64,
+    /// ... and slower than this (mm/s).
+    pub settle_speed_mm_s: f64,
+    /// Give up if the ball hasn't settled this long after the countdown (s).
+    pub settle_timeout_s: f64,
+    /// Time at the end pose before returning to level (s).
+    pub hold_s: f64,
+    /// Duration of the slow return to level (s).
+    pub return_s: f64,
+    /// Joints whose end goal is closer than this to the start (ticks) don't move (hand-teaching noise).
+    pub min_joint_ticks: u16,
+    /// How far each of M1..M7 may be from the level pose in the end pose (ticks). The throw is refused otherwise.
+    pub limit_ticks: [u16; 7],
+    /// Abort (hold where it is) if a moving joint's load stays above this (0..1000) for 3 reads in a row.
+    pub abort_load: i16,
+    /// Abort if the move hasn't finished after this many times the planned duration (+0.5 s).
+    pub timeout_factor: f64,
+    /// RAM Torque Limit (0..1000) of the moving joints during the throw; the old value is restored after.
+    /// The follower's servos ship at 500 (EEPROM Max Torque 500 = 50 %), which halved the throw. 0 = leave as is.
+    pub torque_limit: u16,
+    /// Keep logging servos and camera this long after the move (part of `hold_s`), to see the ball leave (s).
+    pub record_after_s: f64,
+}
+
+impl Default for ThrowConfig {
+    fn default() -> Self {
+        Self {
+            end: Some([1999, 1015, 1763, 3131, 1880, 1237, 2220]),
+            speed: 1.0,
+            max_speed_steps: 3070,
+            acc: 254,
+            delay_s: 2.0,
+            aim_y_mm: 0.0,
+            aim_limit_mm: 25.0,
+            aim_max_tilt_deg: 4.0,
+            require_aim: false,
+            release_mm: 8.0,
+            settle_speed_mm_s: 60.0,
+            settle_timeout_s: 4.0,
+            hold_s: 0.6,
+            return_s: 2.0,
+            min_joint_ticks: 20,
+            limit_ticks: [60, 60, 400, 300, 60, 800, 60],
+            abort_load: 950,
+            timeout_factor: 3.0,
+            torque_limit: 1000,
+            record_after_s: 0.4,
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -341,6 +339,18 @@ impl Config {
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    /// This config with whatever a simulation still needs (level pose, camera map, axes) filled in from
+    /// [`Config::example`], so the simulator works with an empty or half-calibrated `paddle.toml`.
+    pub fn for_simulation(&self) -> Self {
+        let (mut cfg, ex) = (self.clone(), Self::example());
+        if cfg.poses.level.is_none() {
+            cfg.poses = ex.poses;
+        }
+        cfg.camera.homography = cfg.camera.homography.or(ex.camera.homography);
+        cfg.camera.axes = cfg.camera.axes.or(ex.camera.axes);
+        cfg
     }
 
     /// The calibrated config of the real NormaStation arm (config/paddle.example.toml), built in. Used by the
@@ -367,6 +377,6 @@ impl Config {
     pub fn level(&self) -> Result<[u16; N_MOTORS]> {
         self.poses
             .level
-            .context("no level pose in config: teach it with `paddle-balance jog`, then `save level`")
+            .context("no level pose in the config: teach it on the Pose screen and save it with L")
     }
 }

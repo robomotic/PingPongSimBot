@@ -5,7 +5,7 @@ The plant was fitted to the first real run (data/run_1795119100.csv, 2026-11-19)
 (kp 0.0017, kd 0.0008, look-ahead 60 ms) it reproduces the real ~22 mm median ball offset and ~1 Hz limit cycle when:
   - 3 frames of loop delay + a first-order servo (tau 0.1 s)   -> ~150 ms goal->present lag, as measured
   - 0.03 rad (~1.7 deg) of servo slop (backlash / dead zone)   -> M6 tracking error ~20 ticks, as measured
-  - 0.5 of the ideal ball acceleration (0.6 g theta)           -> from calib-axes / probe-joints
+  - 0.5 of the ideal ball acceleration (0.6 g theta)           -> from the axis calibration / probe-joints
   - detection noise 0.3 mm sideways, 0.8 mm near/far           -> 3.0 vs 0.66 px/mm camera resolution
 The controller copies src/control.rs + estimator.rs: alpha-beta filter, look-ahead, PD, clamp 10 deg, slew 60 deg/s,
 and the per-axis slop compensation (control.backlash_ticks).

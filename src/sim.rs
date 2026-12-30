@@ -10,7 +10,8 @@
 //! Frames are produced in real time at `fps`.
 
 use crate::arm::{joint_rad, wrist_of};
-use crate::balance::{calibration, Plant};
+use crate::balance::calibration;
+use crate::plant::Plant;
 use crate::bus::MotorState;
 use crate::config::{Config, N_MOTORS, WRIST};
 use crate::control::{AxesMap, BALL_ACCEL_PER_RAD};

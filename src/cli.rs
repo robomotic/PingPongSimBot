@@ -1,8 +1,10 @@
-//! Subcommands. Linux only (V4L2 camera, CH343 serial).
+//! The few line-based commands, for scripts and SSH sessions without a full-screen terminal:
+//! `scan` and `vision-test` (read-only checks), `probe-joints` (joint-sign check) and `run` (balance without the
+//! app). Everything else (poses, gripper, calibration, tuning) is in the full-screen app, `tui/`.
 
 use crate::bus::Bus;
 use crate::config::{Config, N_MOTORS, WRIST};
-use crate::control::{fit_acceleration, AxesMap, BALL_ACCEL_PER_RAD};
+use crate::control::{fit_acceleration, BALL_ACCEL_PER_RAD};
 use crate::estimator::Homography;
 use crate::kinematics::WristModel;
 use crate::vision::{self, capture, Detection};
@@ -14,7 +16,6 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::arm::{joint_rad, Arm};
-use crate::balance::WristCtl;
 
 async fn prompt(msg: &str) -> Result<String> {
     print!("{msg}");
@@ -28,7 +29,7 @@ fn homography(cfg: &Config) -> Result<Homography> {
     cfg.camera
         .homography
         .map(|h| Homography::from_row_major(&h))
-        .context("no homography in config: run `paddle-balance calib-camera` first")
+        .context("no camera map in the config: do it on the Calibrate screen first")
 }
 
 /// Wait for the next camera detection, or None after `timeout`.
@@ -38,29 +39,6 @@ async fn next_det(rx: &mut tokio::sync::watch::Receiver<Detection>, timeout: Dur
         Ok(Err(_)) => bail!("camera thread stopped"),
         Err(_) => Ok(None),
     }
-}
-
-/// Collect `n` ball centroids (pixels) and return the per-axis median, plus the mean HSV.
-async fn median_ball_px(rx: &mut tokio::sync::watch::Receiver<Detection>, n: usize) -> Result<(Vector2<f64>, [f64; 3])> {
-    let (mut xs, mut ys, mut hsv) = (Vec::new(), Vec::new(), [0.0; 3]);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while xs.len() < n {
-        if Instant::now() > deadline {
-            bail!("ball not seen in 5 s (got {} of {n} frames)", xs.len());
-        }
-        if let Some(Detection { blob: Some(b), .. }) = next_det(rx, Duration::from_millis(500)).await? {
-            xs.push(b.px.x);
-            ys.push(b.px.y);
-            for k in 0..3 {
-                hsv[k] += b.hsv[k] / n as f64;
-            }
-        }
-    }
-    let med = |v: &mut Vec<f64>| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        v[v.len() / 2]
-    };
-    Ok((Vector2::new(med(&mut xs), med(&mut ys)), hsv))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -97,75 +75,6 @@ pub async fn scan(cfg_path: &Path, save_rest: bool) -> Result<()> {
     if save_rest {
         cfg.poses.rest = Some(pos);
         cfg.save(cfg_path)?;
-    }
-    Ok(())
-}
-
-pub async fn jog(cfg_path: &Path) -> Result<()> {
-    let mut cfg = Config::load(cfg_path)?;
-    let (mut arm, _present) = Arm::open(&cfg).await?;
-    println!(
-        "jog: '<motor 1-7> <+/-ticks>' (e.g. '6 +10'), 'show', 'goto level|rest', 'save level|rest', 'q'.\n\
-         Put a bubble level (or a phone level app) on the blade and adjust until it reads 0 in both directions.\n\
-         M8 (gripper) is held where it is (use `grip` to tighten it)."
-    );
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    loop {
-        print!("jog> ");
-        std::io::stdout().flush()?;
-        let Some(line) = lines.next_line().await? else { break };
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        match parts.as_slice() {
-            [] => {}
-            ["q"] | ["quit"] | ["exit"] => break,
-            ["show"] => {
-                let p = arm.bus.read_positions(&[1, 2, 3, 4, 5, 6, 7, 8]).await?;
-                println!("present {:?}\ngoal    {:?}", p, arm.cmd);
-            }
-            ["save", which] => {
-                let p = arm.bus.read_positions(&[1, 2, 3, 4, 5, 6, 7, 8]).await?;
-                let mut pose = [0u16; N_MOTORS];
-                pose.copy_from_slice(&p);
-                // Use the commanded goal for M1..M7: it is what the servos are holding, without sag.
-                pose[..7].copy_from_slice(&arm.cmd);
-                match *which {
-                    "level" => cfg.poses.level = Some(pose),
-                    "rest" => cfg.poses.rest = Some(pose),
-                    _ => {
-                        println!("save level|rest");
-                        continue;
-                    }
-                }
-                cfg.save(cfg_path)?;
-                println!("{which} = {:?}", pose);
-            }
-            ["goto", which] => {
-                let pose = match *which {
-                    "level" => cfg.poses.level,
-                    "rest" => cfg.poses.rest,
-                    _ => None,
-                };
-                match pose {
-                    Some(p) => arm.move_to(&p, cfg.poses.move_time_s).await?,
-                    None => println!("no {which} pose saved"),
-                }
-            }
-            [m, d] => {
-                let (Ok(m), Ok(d)) = (m.parse::<usize>(), d.trim_start_matches('+').parse::<i32>()) else {
-                    println!("?");
-                    continue;
-                };
-                if !(1..=7).contains(&m) || d.abs() > 200 {
-                    println!("motor 1-7, step at most 200 ticks");
-                    continue;
-                }
-                let mut g = arm.cmd;
-                g[m - 1] = (g[m - 1] as i32 + d).clamp(0, 4095) as u16;
-                arm.move_to(&g, 0.2 + d.abs() as f64 / 400.0).await?;
-                println!("M{m} -> {}", g[m - 1]);
-            }
-            _ => println!("?"),
-        }
     }
     Ok(())
 }
@@ -217,102 +126,6 @@ pub async fn vision_test(cfg_path: &Path, seconds: f64, snapshot: Option<PathBuf
     }
     let el = t0.elapsed().as_secs_f64();
     println!("{frames} frames in {el:.1} s = {:.1} fps, ball found {:.0}%, detect max {max_ms:.1} ms", frames as f64 / el, 100.0 * found as f64 / frames.max(1) as f64);
-    Ok(())
-}
-
-pub async fn calib_camera(cfg_path: &Path, offset_mm: f64) -> Result<()> {
-    let mut cfg = Config::load(cfg_path)?;
-    let mut cam = capture::start(&cfg.camera, None, None)?;
-    println!(
-        "Camera calibration. The paddle must be level (run `jog`, `goto level` first).\n\
-         Mark 5 spots on the blade: the centre, and {offset_mm} mm from it in 4 directions at right angles\n\
-         (+x, -x opposite each other; +y, -y opposite each other, +y a quarter turn from +x).\n\
-         A small ring of tape at each spot keeps the ball still. Keep hands out of the picture."
-    );
-    let marks = [
-        ("centre", Vector2::new(0.0, 0.0)),
-        ("+x", Vector2::new(offset_mm, 0.0)),
-        ("-x", Vector2::new(-offset_mm, 0.0)),
-        ("+y", Vector2::new(0.0, offset_mm)),
-        ("-y", Vector2::new(0.0, -offset_mm)),
-    ];
-    let (mut px, mut mm) = (Vec::new(), Vec::new());
-    for (name, pos) in marks {
-        prompt(&format!("Put the ball on the {name} mark, then press Enter... ")).await?;
-        let (p, hsv) = median_ball_px(&mut cam.rx, 20).await?;
-        println!("  {name}: pixel ({:.1}, {:.1}), mean HSV ({:.0}, {:.0}, {:.0})", p.x, p.y, hsv[0], hsv[1], hsv[2]);
-        px.push(p);
-        mm.push(pos);
-    }
-    let h = Homography::fit(&px, &mm)?;
-    let mut worst = 0f64;
-    for (p, m) in px.iter().zip(&mm) {
-        worst = worst.max((h.apply(*p) - m).norm());
-    }
-    println!("homography fitted, worst reprojection error {worst:.2} mm");
-    if worst > 5.0 {
-        println!("warning: large error; check the marks and that the ball sat still");
-    }
-    cfg.camera.homography = Some(h.to_row_major());
-    // A new image map invalidates the axes calibration.
-    cfg.camera.axes = None;
-    cfg.save(cfg_path)?;
-    println!("next: `paddle-balance calib-axes`");
-    Ok(())
-}
-
-pub async fn calib_axes(cfg_path: &Path, tilt_deg: f64) -> Result<()> {
-    let mut cfg = Config::load(cfg_path)?;
-    let level = cfg.level()?;
-    let h = homography(&cfg)?;
-    let (mut arm, _) = Arm::open(&cfg).await?;
-    arm.move_to(&level, cfg.poses.move_time_s).await?;
-    let mut wrist = WristCtl::new(&cfg, &level);
-    let mut cam = capture::start(&cfg.camera, Some(h), None)?;
-    let tilt = tilt_deg.to_radians();
-    let mut cols = [Vector2::zeros(); 2];
-
-    for k in 0..2 {
-        loop {
-            prompt(&format!("Axis {}: put the ball at the blade centre, let go, press Enter... ", ["u", "v"][k])).await?;
-            // Baseline drift at level.
-            let base = record_mm(&mut cam.rx, &h, 0.3).await?;
-            let a0 = fit_acceleration(&base).unwrap_or_else(Vector2::zeros);
-            let mut uv = Vector2::zeros();
-            uv[k] = tilt;
-            arm.send_wrist(wrist.ticks_for(&cfg, uv)).await?;
-            let samples = record_mm(&mut cam.rx, &h, 0.45).await?;
-            arm.move_to(&level, 0.5).await?;
-            wrist.reset();
-            // Skip the servo response time, fit the steady roll.
-            let late: Vec<_> = samples.iter().copied().filter(|(t, _)| *t >= 0.15).collect();
-            match fit_acceleration(&late) {
-                Some(a) if late.len() >= 6 => {
-                    let a = a - a0;
-                    cols[k] = a / (BALL_ACCEL_PER_RAD * tilt);
-                    println!(
-                        "  axis {}: ball accel ({:.0}, {:.0}) mm/s^2, {:.2} of the model, direction {:.0} deg",
-                        ["u", "v"][k],
-                        a.x,
-                        a.y,
-                        cols[k].norm(),
-                        a.y.atan2(a.x).to_degrees()
-                    );
-                    break;
-                }
-                _ => println!("  ball not tracked well enough ({} frames); again", late.len()),
-            }
-        }
-    }
-    let map = AxesMap(nalgebra::Matrix2::from_columns(&cols));
-    let ang = map.axes_angle_deg();
-    println!("angle between axes {ang:.0} deg (expect ~90)");
-    if !(60.0..=120.0).contains(&ang) {
-        println!("warning: axes far from orthogonal; check joints.sign/zero in the config, or repeat");
-    }
-    cfg.camera.axes = Some(map.to_row_major());
-    cfg.save(cfg_path)?;
-    arm.move_to(&level, 0.5).await?;
     Ok(())
 }
 
@@ -409,9 +222,9 @@ pub async fn probe_joints(cfg_path: &Path, ticks: i32, apply: bool) -> Result<()
             }
             cfg.camera.axes = None; // the axes map depends on the signs
             cfg.save(cfg_path)?;
-            println!("  applied; joints.sign = {:?}. Re-run calib-axes.", cfg.joints.sign);
+            println!("  applied; joints.sign = {:?}. Redo the axes on the Calibrate screen (t).", cfg.joints.sign);
         } else {
-            println!("  re-run with --apply to change joints.sign, then re-run calib-axes");
+            println!("  re-run with --apply to change joints.sign, then redo the axes on the Calibrate screen (t)");
         }
     }
     Ok(())
@@ -433,26 +246,22 @@ async fn record_mm(
     Ok(out)
 }
 
-pub async fn grip(cfg_path: &Path) -> Result<()> {
-    crate::grip_tui::run(cfg_path).await
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 
-pub async fn run(cfg_path: &Path, log_dir: &Path) -> Result<()> {
-    use crate::balance::{run_loop, Balancer, Cmd, Event, RealPlant};
+/// Balance without the full-screen app: one status line every 2 s. With `sim`, on the simulated arm and ball.
+pub async fn run(cfg_path: &Path, log_dir: &Path, sim: bool) -> Result<()> {
+    use crate::balance::Balancer;
+    use crate::plant::RealPlant;
+    use crate::run::{run_loop, Cmd, Event};
+    use crate::sim::{SimParams, SimPlant};
     let cfg = Config::load(cfg_path)?;
+    let cfg = if sim { cfg.for_simulation() } else { cfg };
     let bal = Balancer::new(cfg.clone())?;
-    let a = bal.axes();
-    println!(
-        "axes: u -> {:.0} deg, v -> {:.0} deg, {:.0} deg apart{}",
-        a.0[(1, 0)].atan2(a.0[(0, 0)]).to_degrees(),
-        a.0[(1, 1)].atan2(a.0[(0, 1)]).to_degrees(),
-        a.axes_angle_deg(),
-        if cfg.camera.axes_normalize { " (normalised)" } else { "" }
-    );
-    let mut plant = RealPlant::open(&cfg).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    if sim {
+        // Nobody is there to put the ball on the paddle: do it once the blade is level.
+        let _ = tx.send(Cmd::PlaceBall);
+    }
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
             let _ = tx.send(Cmd::Stop);
@@ -460,7 +269,7 @@ pub async fn run(cfg_path: &Path, log_dir: &Path) -> Result<()> {
     });
     println!("Ctrl-C stops and returns to the start pose.");
     let mut last_status = Instant::now();
-    let summary = run_loop(&mut plant, bal, log_dir, &mut rx, |ev| match ev {
+    let emit = |ev| match ev {
         Event::Status(s) => println!("{s}"),
         Event::Frame(f) if last_status.elapsed() > Duration::from_secs(2) => {
             last_status = Instant::now();
@@ -472,8 +281,12 @@ pub async fn run(cfg_path: &Path, log_dir: &Path) -> Result<()> {
             );
         }
         _ => {}
-    })
-    .await?;
+    };
+    let summary = if sim {
+        run_loop(&mut SimPlant::new(&cfg, SimParams::default(), 1)?, bal, log_dir, &mut rx, emit).await?
+    } else {
+        run_loop(&mut RealPlant::open(&cfg).await?, bal, log_dir, &mut rx, emit).await?
+    };
     if let Some(e) = &summary.error {
         eprintln!("stopped: {e}");
     }
