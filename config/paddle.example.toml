@@ -1,137 +1,112 @@
-[bus]
-port = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14033257-if00"
-timeout_ms = 20
-wrist_acc = 100
+# paddle.toml: all settings of paddle-balance. These are the values of the real arm (NormaStation follower).
+#
+# You rarely edit this file by hand. Each screen of the app saves its own part:
+#     Pose       -> [poses]                       Camera  -> colour limits and exposure in [camera]
+#     Calibrate  -> homography and axes in [camera]       Balance -> [control] and the throw aim
+# To start on a new robot: copy this file to paddle.toml, delete the lines marked (taught) and (calibrated),
+# and follow the "Next" line on the app's Home screen.
+#
+# Units: a "tick" is one servo position step, 4096 per turn (1 tick = 0.088 deg). Lengths on the blade are mm from
+# its centre. Arrays of 8 are servos M1..M8 (M8 = gripper), arrays of 7 are M1..M7, arrays of 3 are the wrist M5..M7.
 
+# ------------------------------------------------------------------------------------------------------------
+# What you tune first. Balance screen: arrows change these live, `s` saves.
+[control]
+kp = 0.0017                 # push back: tilt (rad) per mm of ball offset
+kd = 0.002                  # brake: tilt (rad) per mm/s of ball speed
+ki = 0.0                    # slow correction of a steady offset (0 = off)
+i_limit_rad = 0.03          # largest tilt the ki term may add
+max_tilt_deg = 10.0         # largest tilt the controller may ask for
+max_tilt_rate_deg_s = 60.0  # how fast the tilt may change
+deadband_mm = 4.0           # ball inside this radius ...
+deadband_speed_mm_s = 10.0  # ... and slower than this: leave the wrist alone (saves energy)
+alpha = 0.6                 # filter: share of each new camera position that is believed (1 = all, noisy)
+beta = 0.2                  # filter: the same, for the velocity estimate
+predict_ms = 60.0           # look this far ahead to make up for camera + servo delay
+min_goal_step_ticks = 2     # goal changes smaller than this are not sent
+backlash_ticks = [4.0, 16.0, 6.0]  # gear slop of M5, M6, M7: overshoot the goal by this on a reversal (0 = off)
+null_space_gain = 0.05      # pull of the spare wrist direction back to the level pose
+damping = 0.02              # keeps the wrist solver calm where M5 and M7 line up
+
+# ------------------------------------------------------------------------------------------------------------
+# Taught by hand on the Pose screen.
 [poses]
-rest = [
-    2003,
-    1002,
-    2092,
-    3185,
-    1864,
-    2182,
-    2226,
-    1436,
-]
-level = [
-    2003,
-    1002,
-    1942,
-    3185,
-    1864,
-    1892,
-    2226,
-    1436,
-]
-grip = 1396
-move_time_s = 3.0
+rest  = [2003, 1002, 2092, 3185, 1864, 2182, 2226, 1436]  # (taught) parking pose, `R` saves
+level = [2003, 1002, 1942, 3185, 1864, 1892, 2226, 1436]  # (taught) blade flat, `L` saves. The controller's "zero".
+grip = 1396                 # (taught) gripper goal that squeezes the paddle, `G` saves
+move_time_s = 3.0           # duration of the slow moves between rest and level
 
-[joints]
-sign = [
-    -1.0,
-    -1.0,
-    -1.0,
-    -1.0,
-    -1.0,
-    -1.0,
-    -1.0,
-]
-zero = [
-    2048.0,
-    2048.0,
-    2048.0,
-    2048.0,
-    2048.0,
-    2048.0,
-    2048.0,
-]
-wrist_weight = [
-    3.0,
-    1.5,
-    1.0,
-]
-wrist_range_ticks = [
-    250,
-    250,
-    250,
-]
-
+# ------------------------------------------------------------------------------------------------------------
+# The wrist camera and what it calibrates.
 [camera]
 device = "/dev/video0"
 width = 640
 height = 480
 fps = 30
-exposure = 40
-hsv_low = [
-    5,
-    100,
-    40,
-]
-hsv_high = [
-    25,
-    255,
-    255,
-]
-min_area = 60
+exposure = 40               # in 0.1 ms. Under 50 Hz mains lighting use a multiple of 100 (10 ms) to avoid flicker.
+hsv_low  = [5, 100, 40]     # the ball's colour range: hue 0..179, saturation and brightness 0..255
+hsv_high = [25, 255, 255]   #   (Camera screen: `m` shows which pixels match)
+min_area = 60               # smaller blobs are not a ball (half-resolution pixels)
+roi_radius_mm = 80.0        # only look on the blade, not at the room behind it
+# (calibrated) Camera map: pixel -> mm on the blade, a 3x3 homography, row by row. Calibrate screen.
 homography = [
-    56.73046500492218,
-    4.497717731784849,
-    -17648.89402704684,
-    4.8508506928860395,
-    -267.8666362480486,
-    38376.27915443552,
-    -0.024699299225436223,
-    1.1986108348700477,
-    1.0,
+    56.73046500492218, 4.497717731784849, -17648.89402704684,
+    4.8508506928860395, -267.8666362480486, 38376.27915443552,
+    -0.024699299225436223, 1.1986108348700477, 1.0,
 ]
-roi_radius_mm = 80.0
-axes = [
-    -0.35822126057219067,
-    -0.09600757419781286,
-    0.047905769738722105,
-    1.0102267910954683,
-]
-axes_normalize = true
+# (calibrated) Axes: which way the ball rolls for each of the solver's two tilt directions (2x2, row by row).
+# Calibrate screen, `t`.
+axes = [-0.35822126057219067, -0.09600757419781286, 0.047905769738722105, 1.0102267910954683]
+axes_normalize = true       # use only the directions of the axes; their measured lengths are unreliable
 
-[control]
-kp = 0.0017
-kd = 0.002
-ki = 0.0
-i_limit_rad = 0.03
-max_tilt_deg = 10.0
-max_tilt_rate_deg_s = 60.0
-deadband_mm = 4.0
-deadband_speed_mm_s = 10.0
-alpha = 0.6
-beta = 0.2
-predict_ms = 60.0
-min_goal_step_ticks = 2
-backlash_ticks = [
-    4.0,
-    16.0,
-    6.0,
-]
-null_space_gain = 0.05
-damping = 0.02
-
+# ------------------------------------------------------------------------------------------------------------
+# When to give up or refuse.
 [safety]
-start_tolerance_ticks = 150
-ball_lost_s = 0.5
-edge_radius_mm = 65.0
-no_frame_s = 0.2
-ball_confirm_frames = 10
-pose_limit_ticks = [
-    150,
-    150,
-    150,
-    200,
-    400,
-    300,
-    400,
-]
-grip_backoff_load = 600
+start_tolerance_ticks = 150 # a run only starts within this of the rest or the level pose
+ball_lost_s = 0.5           # ball unseen this long: back to level, wait for a ball
+edge_radius_mm = 65.0       # ball further out than this: the same
+no_frame_s = 0.2            # wait for one camera frame at most this long before checking the keys again
+ball_confirm_frames = 10    # frames in a row with a ball before balancing starts
+pose_limit_ticks = [150, 150, 150, 200, 400, 300, 400]  # Pose screen: how far M1..M7 may go from level
+grip_backoff_load = 600     # Pose screen: gripper load (0..1000) at which the jaws back off by themselves
+
+# ------------------------------------------------------------------------------------------------------------
+# The machine. Set once.
+[bus]
+port = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14033257-if00"  # the follower arm's serial adapter
+timeout_ms = 20
+wrist_acc = 100             # servo acceleration of M5..M7 while balancing (lower = gentler)
+
+[joints]
+# angle (rad) = sign * (tick - zero) * 2*pi / 4096, for M1..M7
+sign = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
+zero = [2048.0, 2048.0, 2048.0, 2048.0, 2048.0, 2048.0, 2048.0]
+wrist_weight = [3.0, 1.5, 1.0]      # cost of moving M5, M6, M7: the solver prefers the cheap ones
+wrist_range_ticks = [250, 250, 250] # how far M5, M6, M7 may go from level while balancing
 
 [system]
-station_service = "normacore-station"
-camera_usb_vendor = "0c45"
+station_service = "normacore-station"  # systemd unit that normally owns the bus and the camera
+camera_usb_vendor = "0c45"             # to re-attach the camera after the station used it
+
+# ------------------------------------------------------------------------------------------------------------
+# Throw back (optional, see docs/throw.md). Balance screen: `t`.
+[throw]
+end = [1999, 1015, 1763, 3131, 1880, 1237, 2220]  # (taught) M1..M7 at the end of the throw; Pose screen, `T`
+speed = 1.0                 # fraction of full speed. Below ~0.75 the ball hits the camera: no ball for slow previews
+max_speed_steps = 3070      # servo speed (ticks/s) of the joint that moves furthest, at full speed
+acc = 254                   # its servo acceleration (1..254)
+delay_s = 2.0               # countdown after `t`
+aim_limit_mm = 25.0         # how far from the centre the throw aim may be set
+aim_max_tilt_deg = 4.0      # gentle tilt limit while steering the ball to the aim
+require_aim = false         # true: after the countdown, wait until the ball sits on the aim (next 3 values)
+release_mm = 8.0
+settle_speed_mm_s = 60.0
+settle_timeout_s = 4.0
+hold_s = 0.6                # pause at the end pose
+return_s = 2.0              # duration of the slow return to level
+min_joint_ticks = 20        # joints that would move less than this stay still
+limit_ticks = [60, 60, 400, 300, 60, 800, 60]  # how far the end pose may be from level, M1..M7
+abort_load = 950            # stop if a joint's load (0..1000) stays above this
+timeout_factor = 3.0        # stop if the move takes this many times longer than planned
+torque_limit = 1000         # servo torque limit during the throw (restored afterwards)
+record_after_s = 0.4        # keep logging this long after the move

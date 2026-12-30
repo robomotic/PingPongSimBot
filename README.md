@@ -1,179 +1,123 @@
 # PingPongSimBot
 
-Balances an orange 40 mm ping-pong ball on a 3D-printed paddle held by the **ElRobot** follower arm. It uses the wrist camera
-and a PID on the three wrist joints, and runs on the Raspberry Pi 4 of a NormaCore station.
+A robot arm balances a ping-pong ball on a paddle. A camera on the wrist watches the ball; when the ball rolls away
+from the centre, the wrist tilts the paddle to bring it back. About 30 times a second.
 
-It is part of [RoboSim #69](https://github.com/spinworks-tech/RoboSim/issues/69) (ping-pong sim2real via PID); the paddle
-design is [#73](https://github.com/spinworks-tech/RoboSim/issues/73). The servo identification for the MuJoCo model is in
-[ElRobotSysId](https://github.com/robomotic/ElRobotSysId).
-
-**Status (2026-11-19):** the first real run balanced for **125 s**, with a mean wrist current of 3–13 mA. A ~1 Hz limit cycle,
-caused by servo lag and slop, keeps the median ball offset at about 20 mm. A fix (more damping and slop compensation) is
-implemented and waiting for a test on the robot. See [docs/2026-11-19-first-real-balance.md](docs/2026-11-19-first-real-balance.md).
-
-```
-camera (V4L2 YUYV 640x480, ~29 fps) -> HSV threshold + largest blob (pure Rust, half resolution, blade ROI)
-  -> homography px -> blade mm -> alpha-beta filter + delay look-ahead
-  -> PD(+I) per blade axis with deadband, clamp and slew -> blade tilt
-  -> measured axes map (directions) -> weighted damped pseudo-inverse over M5/M6/M7 + null-space pull to level
-  -> per-joint slop compensation -> sync write of 3 goal positions on the follower bus (1 Mbps)
-```
-
-
-**Download:** prebuilt Raspberry Pi 4/5 (aarch64) binaries are on the
-[Releases](https://github.com/robomotic/PingPongSimBot/releases) page (`paddle-balance-aarch64-linux` + `.sha256`). They need glibc ≥ 2.39 (Debian 13 / Raspberry Pi OS trixie, Ubuntu 24.04+)
-and no other libraries. Otherwise, build from source as below.
-## Why it talks to the bus directly
-
-Going through the NormaCore station adds about 160 ms of delay and stalls of up to 580 ms
-([norma-core#185](https://github.com/norma-core/norma-core/issues/185)). This program owns the follower's serial port, so frame →
-goal written takes about 3 ms. The station must be stopped while it runs. Servo torque stays on when the station stops, so the arm
-holds its pose.
-
-## Using 3 wrist joints with little effort
-
-The wrist is roll-pitch-roll (M5, M6, M7) and the ball needs only 2 tilt angles. A weighted, damped pseudo-inverse uses the joints
-that cost least: M5 moves the most mass, so it has the highest weight. A null-space term pulls the spare direction back to the
-level pose.
-
-Other measures that save energy:
-- no new goal while the ball is within 4 mm of the centre and nearly still;
-- goals that change by under 2 ticks are skipped;
-- moderate servo acceleration;
-- M1–M4 hold still.
-
-Each run prints the mean wrist current.
-
-## Build (on the Pi)
-
-```bash
-curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal
-sudo apt install protobuf-compiler libclang-dev libudev-dev   # st3215 build.rs, v4l bindgen, serial
-cargo build --release            # first build ~5 min on a Pi 4
-cargo test                       # 21 unit tests incl. a delayed closed-loop sim
-```
-
-`st3215` (the ST3215 packet codec) comes from [norma-core](https://github.com/norma-core/norma-core) as a pinned git dependency.
-
-## Full-screen app
-
-`paddle-balance` with no arguments opens a keyboard-driven app; `paddle-balance tui --sim` runs it on a **simulated arm and
-ball**, so nothing moves and no hardware is needed. The simulator is fitted to the real arm's measured servo lag, dead zones and
-camera noise.
-
-| Screen | What it does |
-|---|---|
-| **Balance** | Space starts (rest → level → wait for the ball → balance). It shows the blade from above with the ball, its trail and the tilt arrow; a **live tuning** panel (↑↓ choose, ←→ change, applied at once); live statistics (offset, wobble Hz/mm, servo lag, current, latency, deadband); the distance-from-centre sparkline; and a status log. `0`/`1`/`2` load the first-run / test A / test B gains, `s` saves the tuning, Esc stops and returns to the start pose. |
-| **Home** | Station (`x` stop/start, asks first), camera (`c` re-attach after the station), bus (`r` read-only check: servos, voltage, temperature, gripper load), config status. Quitting offers to restart a station the app stopped. |
-| **Results** | Every run in `paddle_logs/` and `data/` with its statistics (same as `tools/analyze_run.py`). `c` marks a reference run for a side-by-side comparison with a green/red Δ. |
-| **Pose** | All 8 servos live (goal, present, miss, distance from level, load, temperature). ↑↓ joint, ←→ move by 1/5/20 ticks, `l`/`r` go to level/rest (asks first), `L`/`R` save level/rest, `G` save the grip. Each joint stays within `safety.pose_limit_ticks` of level, so manual moves stay above the table. The gripper (M8) is in the same table, with automatic back-off above `safety.grip_backoff_load`. Replaces `jog` and `grip`. |
-| **Camera** | Live picture (true-colour half blocks) with the detected ball marked. `m` switches to the **detector view** (pixels in the colour range turn magenta). ↑↓ ←→ tune hue / saturation / brightness limits, minimum blob size and exposure **live**; `s` saves them. Shows fps, found %, false blobs, the ball's colour and its blade position. |
-| **Calibrate** | Camera-map wizard: highlights the mark to use, **captures automatically** when the ball has been still for ~1 s, fits the map, shows the error per mark, Enter saves. Then `t` (needs ARMED): **axis calibration**, which tilts the wrist 3° per axis, measures where the ball rolls, and shows the directions and the angle between them; Enter saves. (The joint probe is still `probe-joints`.) |
-| System ID | in [ElRobotSysId](https://github.com/robomotic/ElRobotSysId) (needs its table safety area first) |
+It is a small, complete control project: **see → locate → decide → move**. You can run all of it in simulation on a
+laptop, read it in an afternoon, and then run the same program on the real arm.
 
 ![Balance screen: ball on the blade, live tuning, statistics](docs/screenshots/balance.png)
 
-<details>
-<summary>More screens: Home, Pose, Camera, Calibrate, help overlay, Results comparison</summary>
+## Try it now (no robot needed)
 
-![Home: station, camera and bus status](docs/screenshots/home.png)
-
-![Pose: joints and gripper, with safe ranges around level](docs/screenshots/pose.png)
-
-![Camera: detector view while tuning the colour range](docs/screenshots/camera-detector.png)
-
-![Calibrate: all five marks captured automatically](docs/screenshots/calibrate.png)
-
-![Help overlay on the Balance screen](docs/screenshots/balance-help.png)
-
-![Results: a simulated run compared with the first real run](docs/screenshots/results.png)
-
-</details>
-
-The screenshots come from simulation sessions driven headless by `tools/tui_drive.py` (`p:FILE.png` steps), so they can be
-regenerated after UI changes.
-
-Same keys everywhere: ↑↓ select · ←→ adjust · +/- step size · Space main action · Enter confirm · s save · ? help ·
-Esc back / q quit · **Ctrl-C emergency stop** (the arm returns to its start pose). Anything that moves the real arm needs the
-**ARMED** state (`a`), which switches itself off after 30 s without a key.
-
-Every run log now records the active gains (kp, kd, ki, slop, deadband) on each row, so live tuning shows up in Results.
-
-## Session on the robot
+You need Linux and [Rust](https://rustup.rs).
 
 ```bash
-sudo systemctl stop normacore-station          # frees the follower bus and the camera
-# The station's libuvc driver keeps the camera detached from the kernel; give it back:
-D=$(grep -l 0c45 /sys/bus/usb/devices/*/idVendor | xargs dirname); echo 0 | sudo tee $D/authorized; echo 1 | sudo tee $D/authorized
-cp config/paddle.example.toml paddle.toml       # or start empty: every command fills in its part
-
-B=target/release/paddle-balance
-$B scan                      # 8 servos answer? torque on? (no motion)
-$B jog                       # teach poses: 'goto level', '<motor> <+/-ticks>', 'save level' / 'save rest'
-$B grip                      # full-screen: arrows move the gripper, live load bar, 's' saves
-$B vision-test --snapshot f.ppm
-$B calib-camera --offset-mm 40   # ball on 5 marks: centre and +/-40 mm on two perpendicular lines
-$B calib-axes                # 3 deg tilt per solver axis, measures where the ball rolls
-$B probe-joints              # one joint at a time; checks the joint signs against the model
-$B run                       # rest -> level -> place ball -> balance; Ctrl-C -> back to the start pose
-
-sudo systemctl start normacore-station
+sudo apt install protobuf-compiler libclang-dev libudev-dev   # needed once, by two dependencies
+cargo run -- --sim
 ```
 
-All settings and calibrations live in `paddle.toml`. Each run writes `paddle_logs/run_<stamp>.csv`.
+This opens the app on a **simulated** arm, ball and camera. Nothing real moves.
 
-## Calibrations: what they are and when to redo them
+1. Press **Enter** to open *Balance*, then **Space** to start.
+2. Press **b** to drop a ball on the paddle. Press it again whenever the ball falls off.
+3. Select a gain with **↑↓** and change it with **←→** while the ball is balancing. Watch what happens.
+4. **?** shows the keys of the screen you are on. **Esc** goes back, **q** quits.
 
-The camera sits on the wrist and sees the blade at a slant, so a pixel doesn't map to a fixed distance on the blade:
-about 3.0 px/mm sideways but only about 0.66 px/mm near/far. Two calibrations turn what the camera sees into tilt commands.
+## How it works
 
-| Calibration | What it measures | How (Calibrate screen) | Stored as | Redo when |
-|---|---|---|---|---|
-| **Camera map** | The pixel → blade-millimetre conversion (a homography). The controller needs the ball's position in mm from the centre, not in pixels. | With the paddle at level, draw 5 marks on the blade: the centre and ±40 mm (or ±50) on two perpendicular lines. Put the ball on each mark. It is captured automatically once it has been still for about 1 s. The screen fits the map and shows the error at each mark (under 3 mm is good). Enter saves. | `camera.homography` | the camera moves on the wrist, the paddle shifts or rotates in the gripper, or a new paddle |
-| **Axes** | Which way the ball rolls when the solver tilts each blade axis. | `t` (needs ARMED): the wrist tilts 3° per axis and the screen measures where the ball rolls. Enter saves. | `camera.axes` | after a new camera map, or if the ball runs away instead of being corrected |
+Every camera frame goes through five steps. Each step is one small file.
 
-The **level pose** (Pose screen, `L`) is not a camera calibration but just as important: the controller treats it as
-"flat". If the ball keeps settling off centre on the same side in every run, level is probably off by about 1°. Fix the
-pose and save it with `L`, or use a small `ki`.
+| Step | Idea | Code |
+|---|---|---|
+| 1. **See** | Find the orange blob in the picture → ball position in *pixels*. | [`src/vision.rs`](src/vision.rs) |
+| 2. **Locate** | Turn pixels into *millimetres on the blade* (the camera looks at a slant), smooth the position and estimate the ball's speed. | [`src/estimator.rs`](src/estimator.rs) |
+| 3. **Decide** | PD controller: the further out and the faster the ball, the more the blade tilts against it. | [`src/control.rs`](src/control.rs) |
+| 4. **Move** | Work out which angles of the 3 wrist joints give that tilt. | [`src/kinematics.rs`](src/kinematics.rs) |
+| 5. **Act** | Send the goal positions to the servos. | [`src/arm.rs`](src/arm.rs), [`src/bus.rs`](src/bus.rs) |
 
-## Tools
+Three files join the steps together:
+
+| | | |
+|---|---|---|
+| the **brain** | runs steps 2–4 for one frame; pure logic, no hardware | [`src/balance.rs`](src/balance.rs) |
+| the **body** | gives frames, takes goals: the real arm, or the simulator | [`src/plant.rs`](src/plant.rs), [`src/sim.rs`](src/sim.rs) |
+| the **loop** | passes frames from the body to the brain and goals back; writes the log | [`src/run.rs`](src/run.rs) |
+
+Because the brain only ever talks to "a body", the same controller runs on the robot, in the simulator and in the
+tests.
+
+## Learn it step by step
+
+Three short programs, each one file, meant to be read and changed. They take a minute each.
+
+| | Run it | What you learn |
+|---|---|---|
+| 1 | `cargo run --example lesson1_ball_and_tilt` | Tilt sets the ball's *acceleration*. P alone swings for ever; D brakes; a late reaction limits how hard you may brake. No library code. |
+| 2 | `cargo run --example lesson2_pixels_to_millimetres` | Why a pixel is not a fixed distance, and how 5 marks on the blade fix that (a homography). |
+| 3 | `cargo run --example lesson3_balance_in_simulation` | The real controller on the simulated robot in 80 lines: body, brain, loop, and changing a gain while it runs. |
+
+Then go back to the app (`cargo run -- --sim`) and try these:
+
+- Set `kd` to 0. How long does the ball stay on? Why? (Lesson 1, run 1.)
+- Raise `kp` until the ball is lost. What do you see just before?
+- Set every `slop` to 0. The simulated servos have play in their gears like the real ones: what changes in *wobble*?
+- After a run, open *Results* and compare two runs with `c`.
+- Open *Calibrate* and press **Space**: the simulated ball visits the 5 marks by itself. Look at the error per mark.
+
+After that, read the code in the order of the table above; [`src/lib.rs`](src/lib.rs) has the same map. `cargo test`
+runs 34 tests, among them the full controller balancing the simulated ball.
+
+## Words you will meet
+
+| Word | Meaning |
+|---|---|
+| **blade** | The round, flat part of the paddle. Positions on it are in mm from its centre: x sideways, y away from the handle. |
+| **tick** | One step of a servo's position sensor. 4096 ticks per turn, so 1 tick ≈ 0.09°. |
+| **M1 … M8** | The arm's 8 servos, from the base up. M5, M6, M7 are the wrist (the only joints that move while balancing). M8 is the gripper. |
+| **level pose** | The arm pose in which the blade is flat. Taught by hand; it is the controller's "zero tilt". |
+| **camera map** | The pixel → blade-millimetre conversion (a homography), measured with the ball on 5 marks. |
+| **axes** | Which way the ball rolls when the wrist tilts each way. Measured, so nobody has to know how the paddle sits in the gripper. |
+| **kp, kd, ki** | The controller's gains: push back (per mm of offset), brake (per mm/s of speed), slowly cancel a steady offset. |
+| **deadband** | A small zone around the centre where the controller leaves a slow ball alone. |
+| **slop** | Play in the servo gears (backlash). The goal is pushed a little further on each reversal to take it up. |
+| **plant** | Control engineers' word for the thing being controlled: here the arm, the ball and the camera. |
+| **ARMED** | The app's safety switch (`a`). Nothing moves the real arm unless it is on; it switches off after 30 s. |
+| **station** | The NormaCore service that normally owns the arm. It must be stopped while this program runs. |
+
+## On the real robot
+
+The app is the same; start it without `--sim`. The **Next** line on its Home screen names the step you are at:
+
+stop the station → teach **level** and the **grip** (*Pose*) → check the ball is seen (*Camera*) → camera map and axes
+(*Calibrate*) → *Balance*.
+
+[docs/robot.md](docs/robot.md) has the build on the Raspberry Pi, the session step by step, the calibrations and the
+safety rules. Read it before the arm moves.
+
+## More
 
 | | |
 |---|---|
-| `tools/tui_drive.py` | run the full-screen app headless in a pseudo-terminal, send keys, print the screen or save PNG screenshots (needs `pyte`, `Pillow`) |
-| `tools/analyze_run.py <csv>` | balance segments, ball offset, limit-cycle frequency and amplitude, servo lag, latency, deadband use |
-| `tools/tune_sim.py` | 2-axis sim fitted to the real run (delay, servo lag, slop, noise); grid-searches gains |
-| `tools/station_read_positions.py` | read all servo positions through a running station (read-only), e.g. after teleop |
-| `data/run_1795119100.csv` | the first real run (125 s balance) |
+| [docs/app.md](docs/app.md) | every screen and key of the app, with screenshots; the four line commands |
+| [docs/robot.md](docs/robot.md) | the real arm: build, first session, calibrations, safety, design choices |
+| [docs/throw.md](docs/throw.md) | a fun extra: the arm throws the ball back |
+| [docs/2026-11-19-first-real-balance.md](docs/2026-11-19-first-real-balance.md) | the first real run (125 s) and what its log showed |
+| [config/paddle.example.toml](config/paddle.example.toml) | every setting, with a comment |
+| `tools/analyze_run.py <csv>` | statistics of a run log (the Results screen shows the same) |
+| `tools/tune_sim.py` | a 2-axis simulation fitted to the real run; grid-searches gains |
+| `tools/throw_sim.py` | the throw in MuJoCo |
+| `tools/tui_drive.py` | runs the app headless and takes the screenshots |
+| `tools/station_read_positions.py` | reads the servo positions through a running station (read-only) |
+| `data/` | logs from the real arm, starting with the first run |
 
-## Safety
+The rest of the code, around the core: [`src/config.rs`](src/config.rs) (`paddle.toml`), [`src/calib.rs`](src/calib.rs)
+(axis calibration), [`src/throw.rs`](src/throw.rs), [`src/analysis.rs`](src/analysis.rs) (run statistics),
+[`src/tui/`](src/tui) (the app, one file per screen) and [`src/cli.rs`](src/cli.rs) (the line commands).
 
-- `run` refuses to start if any joint is more than 150 ticks from the saved rest pose.
-- M5–M7 are clamped to ±250 ticks around level, and the tilt to ±10° (slew 60°/s).
-- Ball lost for 0.5 s, or more than 65 mm out → back to level and wait for the ball.
-- No camera frame for 1 s, or 3 failed servo reads in a row → stop and return.
-- Ctrl-C, and any error, always ends with a smooth move back to the start pose.
-- M8 (gripper) is written only by `grip`, and at startup to re-apply the saved grip (only if within 60 ticks of where it is).
-  It never moves while balancing.
-
-## Layout
-
-```
-src/bus.rs         ST3215 bus over tokio-serial (reads, sync writes, hold-in-place, grip)
-src/config.rs      paddle.toml schema and defaults
-src/vision.rs      YUYV -> HSV -> blob detector, V4L2 capture thread, PPM snapshots
-src/estimator.rs   homography (DLT), alpha-beta filter
-src/kinematics.rs  orientation FK from the URDF axes, weighted damped pseudo-inverse with null space
-src/control.rs     ball PID, axes map, slop compensation, acceleration fit, min-jerk
-src/arm.rs         the arm: bus + last goals, min-jerk moves
-src/balance.rs     balancing engine: Balancer (frame -> action), Plant trait (RealPlant), run_loop, CSV run log
-src/sim.rs         SimPlant: simulated servos (delay, lag, dead zone) + ball + camera, fitted to the real run
-src/analysis.rs    run statistics (Rust port of analyze_run.py) and live-stat helpers
-src/app.rs         line-based subcommands (scan, jog, calib-*, probe-joints, run)
-src/tui/           full-screen app (ratatui): mod.rs (shell, keys, help, Home), system.rs (station/camera/bus),
-                   balance.rs, results.rs, pose.rs + device.rs (arm task), camera.rs, calibrate.rs, camview.rs
-src/grip_tui.rs    gripper adjuster (crossterm; moves into the app next)
-```
+Background: [RoboSim #69](https://github.com/spinworks-tech/RoboSim/issues/69) (ping-pong sim2real),
+[#73](https://github.com/spinworks-tech/RoboSim/issues/73) (the paddle), and
+[ElRobotSysId](https://github.com/robomotic/ElRobotSysId) (servo identification).
 
 ## License
 

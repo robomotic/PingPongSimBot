@@ -11,6 +11,7 @@ mod camview;
 mod device;
 mod pose;
 mod results;
+mod servos;
 mod system;
 
 use crate::config::Config;
@@ -34,16 +35,53 @@ enum Screen {
     Pose,
     Camera,
     Calibrate,
+    Servos,
 }
 
-const HOME_ITEMS: [(&str, &str, bool); 6] = [
-    ("Balance", "run + live tuning", true),
-    ("Results", "past runs, compare", true),
-    ("Pose", "joints & gripper: move, go to / save level and rest, set the grip", true),
-    ("Camera", "live view, detector view, colour & exposure tuning", true),
-    ("Calibrate", "camera map wizard (auto-capture); axes: calib-axes for now", true),
-    ("System ID", "servo identification   (ElRobotSysId)", false),
+impl Screen {
+    /// One sentence on what the screen is for, shown under the header.
+    fn purpose(self) -> &'static str {
+        match self {
+            Screen::Home => "Start here. The Next line names the step you are at.",
+            Screen::Balance => "Balance the ball, and tune the controller while it runs. Start with kp and kd.",
+            Screen::Results => "Compare runs. A smaller offset and a smaller wobble are better.",
+            Screen::Pose => "Move the joints by hand to teach the poses the program needs: level (blade flat), rest, and the grip.",
+            Screen::Camera => "Check that the camera finds the ball, and only the ball. Tune the colour range until it does.",
+            Screen::Calibrate => "Teach the program where the ball is on the blade (camera map), then which way it rolls when the wrist tilts (axes).",
+            Screen::Servos => "Advanced: the position gain inside each servo. Writing it is permanent; leave it alone unless you know why.",
+        }
+    }
+}
+
+/// The Home menu, in the order of the number keys: name, what it is for, and the screen it opens.
+const HOME_ITEMS: [(&str, &str, Option<Screen>); 7] = [
+    ("Balance", "run + live tuning", Some(Screen::Balance)),
+    ("Results", "past runs, compare", Some(Screen::Results)),
+    ("Pose", "joints & gripper: move, go to / save level and rest, set the grip", Some(Screen::Pose)),
+    ("Camera", "live view, detector view, colour & exposure tuning", Some(Screen::Camera)),
+    ("Calibrate", "camera map wizard (auto-capture), then which way the ball rolls (axes)", Some(Screen::Calibrate)),
+    ("Servos", "P gain per joint: read, change, write to the servos", Some(Screen::Servos)),
+    ("System ID", "servo identification   (ElRobotSysId)", None),
 ];
+
+/// What a newcomer should do next, from what the config still lacks. Shown on the Home screen.
+fn next_step(cfg: &Config, sim: bool, station_running: Option<bool>) -> &'static str {
+    if sim {
+        "Simulation: open Balance (Enter), press Space to start, then b to put a ball on the paddle"
+    } else if station_running == Some(true) {
+        "Stop the station first (x): it holds the servo bus and the camera"
+    } else if cfg.poses.level.is_none() {
+        "Teach the level pose: open Pose (3), make the blade flat, save it with L"
+    } else if cfg.poses.grip.is_none() {
+        "Set the grip: open Pose (3), close the gripper on the paddle (M8), save it with G"
+    } else if cfg.camera.homography.is_none() {
+        "Calibrate the camera: open Calibrate (5) and put the ball on the 5 marks"
+    } else if cfg.camera.axes.is_none() {
+        "Calibrate the axes: open Calibrate (5), ARM (a), press t"
+    } else {
+        "Ready: open Balance (1), ARM (a), press Space, put the ball on the paddle"
+    }
+}
 
 pub struct Ctx {
     pub cfg_path: PathBuf,
@@ -117,6 +155,7 @@ struct App {
     pose: pose::PoseScreen,
     camera: camera::CameraScreen,
     calibrate: calibrate::CalibrateScreen,
+    servos: servos::ServosScreen,
     sys: SysView,
     sys_tx: tokio::sync::mpsc::UnboundedSender<system::SysMsg>,
     sys_rx: tokio::sync::mpsc::UnboundedReceiver<system::SysMsg>,
@@ -141,6 +180,7 @@ pub async fn run(cfg_path: &Path, log_dir: &Path, sim: bool) -> Result<()> {
         pose: pose::PoseScreen::default(),
         camera: camera::CameraScreen::default(),
         calibrate: calibrate::CalibrateScreen::default(),
+        servos: servos::ServosScreen::default(),
         ctx,
         screen: Screen::Home,
         home_sel: 0,
@@ -157,6 +197,7 @@ pub async fn run(cfg_path: &Path, log_dir: &Path, sim: bool) -> Result<()> {
             app.pose.pump(&app.ctx);
             app.camera.pump();
             app.calibrate.pump();
+            app.servos.pump();
             while event::poll(Duration::ZERO)? {
                 if let Event::Key(k) = event::read()? {
                     if k.kind == KeyEventKind::Press {
@@ -208,6 +249,11 @@ impl App {
             self.confirm = None;
             return;
         }
+        // A pending throw is cancelled by any key, before anything else sees it.
+        if self.screen == Screen::Balance && self.balance.throw_pending() {
+            self.balance.cancel_throw();
+            return;
+        }
         match k.code {
             KeyCode::Char('?') => {
                 self.help = true;
@@ -224,11 +270,8 @@ impl App {
                 KeyCode::Up => self.home_sel = self.home_sel.saturating_sub(1),
                 KeyCode::Down => self.home_sel = (self.home_sel + 1).min(HOME_ITEMS.len() - 1),
                 KeyCode::Enter | KeyCode::Char(' ') => self.open(self.home_sel),
-                KeyCode::Char('1') => self.open(0),
-                KeyCode::Char('2') => self.open(1),
-                KeyCode::Char('3') => self.open(2),
-                KeyCode::Char('4') => self.open(3),
-                KeyCode::Char('5') => self.open(4),
+                // 1..6 open the menu entries directly.
+                KeyCode::Char(c @ '1'..='9') => self.open(c as usize - '1' as usize),
                 KeyCode::Char('x') => self.ask_station(),
                 KeyCode::Char('c') => self.sys_action(system::SysAction::ReattachCamera, "re-attaching the camera..."),
                 KeyCode::Char('r') => self.sys_action(system::SysAction::CheckBus, "checking the bus..."),
@@ -261,6 +304,11 @@ impl App {
             }
             Screen::Camera => {
                 if self.camera.key(k, &mut self.ctx) {
+                    self.screen = Screen::Home;
+                }
+            }
+            Screen::Servos => {
+                if self.servos.key(k, &mut self.ctx) {
                     self.screen = Screen::Home;
                 }
             }
@@ -335,38 +383,36 @@ impl App {
         }
     }
 
+    /// Open entry `i` of the Home menu. The bus and the camera have one owner at a time, so a screen that needs
+    /// one of them does not open while a balance run holds it.
     fn open(&mut self, i: usize) {
-        match i {
-            0 => self.screen = Screen::Balance,
-            1 => {
-                self.results.load(&self.ctx, None);
-                self.screen = Screen::Results;
-            }
-            2 => {
-                if self.balance.running() {
-                    self.sys.msg = Some((false, "stop the balance run first: it owns the bus".into()));
-                } else {
-                    self.pose.enter(&self.ctx);
-                    self.screen = Screen::Pose;
-                }
-            }
-            3 | 4 => {
-                if self.balance.running() && !self.ctx.sim {
-                    self.sys.msg = Some((false, "stop the balance run first: it owns the camera".into()));
-                } else if i == 3 {
-                    self.camera.enter(&self.ctx);
-                    self.screen = Screen::Camera;
-                } else {
-                    self.calibrate.enter(&self.ctx);
-                    self.screen = Screen::Calibrate;
-                }
-            }
-            _ => {}
+        let Some(screen) = HOME_ITEMS.get(i).and_then(|item| item.2) else { return };
+        let running = self.balance.running();
+        let blocked = match screen {
+            Screen::Pose | Screen::Servos if running => Some("bus"),
+            // The simulated camera can be shared; the real one cannot.
+            Screen::Camera | Screen::Calibrate if running && !self.ctx.sim => Some("camera"),
+            _ => None,
+        };
+        if let Some(what) = blocked {
+            self.sys.msg = Some((false, format!("stop the balance run first: it owns the {what}")));
+            return;
         }
+        match screen {
+            Screen::Results => self.results.load(&self.ctx, None),
+            Screen::Pose => self.pose.enter(&self.ctx),
+            Screen::Servos => self.servos.enter(&self.ctx),
+            Screen::Camera => self.camera.enter(&self.ctx),
+            Screen::Calibrate => self.calibrate.enter(&self.ctx),
+            Screen::Home | Screen::Balance => {}
+        }
+        self.screen = screen;
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        let [head, body, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+        let [head, purpose, body, foot] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+        f.render_widget(Paragraph::new(Span::styled(format!(" {}", self.screen.purpose()), Style::new().fg(Color::Gray).italic())), purpose);
         let (title, keys): (&str, Vec<(&str, &str)>) = match self.screen {
             Screen::Home => (
                 "HOME",
@@ -381,6 +427,7 @@ impl App {
             Screen::Pose => ("POSE", self.pose.keys(&self.ctx)),
             Screen::Camera => ("CAMERA", self.camera.keys(&self.ctx)),
             Screen::Calibrate => ("CALIBRATE", self.calibrate.keys()),
+            Screen::Servos => ("SERVOS", self.servos.keys(&self.ctx)),
         };
         header(f, head, title, &self.ctx, self.balance.running());
         match self.screen {
@@ -389,7 +436,8 @@ impl App {
             Screen::Results => self.results.draw(f, body),
             Screen::Pose => self.pose.draw(f, body, &self.ctx),
             Screen::Camera => self.camera.draw(f, body, &self.ctx),
-            Screen::Calibrate => self.calibrate.draw(f, body),
+            Screen::Calibrate => self.calibrate.draw(f, body, &self.ctx),
+            Screen::Servos => self.servos.draw(f, body, &self.ctx),
         }
         footer(f, foot, &keys);
         if let Some(c) = self.confirm {
@@ -398,7 +446,7 @@ impl App {
         if self.help {
             let lines = match self.screen {
                 Screen::Home => vec![
-                    "↑↓ / Enter   choose a screen (1 Balance, 2 Results, 3 Pose, 4 Camera, 5 Calibrate)",
+                    "↑↓ / Enter   choose a screen (1 Balance, 2 Results, 3 Pose, 4 Camera, 5 Calibrate, 6 Servos)",
                     "x            stop / start the NormaCore station (asks first). Stopping re-attaches the camera and checks the bus",
                     "c            re-attach the camera to the kernel (after the station used it)",
                     "r            check the bus: which servos answer, voltage, temperature, gripper load (read-only, nothing moves)",
@@ -411,6 +459,7 @@ impl App {
                 Screen::Pose => pose::HELP.to_vec(),
                 Screen::Camera => camera::HELP.to_vec(),
                 Screen::Calibrate => calibrate::HELP.to_vec(),
+                Screen::Servos => servos::HELP.to_vec(),
             };
             help_popup(f, &lines);
         }
@@ -477,6 +526,10 @@ impl App {
             Span::raw("  axes "),
             ok(c.cfg.camera.axes.is_some()),
         ]));
+        lines.push(Line::from(vec![
+            Span::raw("  Next      "),
+            Span::styled(next_step(&c.cfg, c.sim, sv.station), Style::new().fg(Color::Cyan).bold()),
+        ]));
         if let Some(b) = sv.busy {
             lines.push(Line::from(Span::styled(format!("  ⏳ {b}"), Style::new().fg(Color::Cyan))));
         } else if let Some((good, m)) = &sv.msg {
@@ -485,7 +538,8 @@ impl App {
             lines.push(Line::from(""));
         }
         lines.push(Line::from(""));
-        for (i, (name, desc, ok)) in HOME_ITEMS.iter().enumerate() {
+        for (i, (name, desc, screen)) in HOME_ITEMS.iter().enumerate() {
+            let ok = &screen.is_some();
             let sel = i == self.home_sel;
             let style = match (sel, ok) {
                 (true, true) => Style::new().fg(Color::Black).bg(Color::Cyan).bold(),

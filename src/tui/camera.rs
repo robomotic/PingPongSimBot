@@ -30,6 +30,19 @@ pub const HELP: [&str; 12] = [
     "",
 ];
 
+/// Plain verdict on the last few seconds of detection (percent of frames with a ball / with more than one blob).
+fn detection_verdict(found_pct: f64, extra_pct: f64) -> (bool, &'static str) {
+    if found_pct < 1.0 {
+        (false, "No ball seen: put it on the blade, or widen the colour range (m shows what matches).")
+    } else if found_pct < 95.0 {
+        (false, "✗ The ball is missed in some frames: widen the colour range (m shows what matches).")
+    } else if extra_pct > 5.0 {
+        (false, "✗ Something else matches the ball's colour: narrow the range, or take it out of view.")
+    } else {
+        (true, "✓ good: the ball is found, and nothing else matches. s saves.")
+    }
+}
+
 const PARAMS: [(&str, u32, u32); 7] = [
     ("hue min", 1, 5),
     ("hue max", 1, 5),
@@ -236,7 +249,13 @@ impl CameraScreen {
             let span = self.hist.back().unwrap().0.saturating_duration_since(self.hist.front().unwrap().0).as_secs_f64();
             let found = self.hist.iter().filter(|h| h.1).count();
             let extra = self.hist.iter().filter(|h| h.2 > 1).count();
-            s.push(Line::from(format!(" {:.1} fps   found {:.0}%   >1 blob {:.0}%", (n - 1) as f64 / span.max(1e-3), 100.0 * found as f64 / n as f64, 100.0 * extra as f64 / n as f64)));
+            let (found_pct, extra_pct) = (100.0 * found as f64 / n as f64, 100.0 * extra as f64 / n as f64);
+            s.push(Line::from(format!(" {:.1} fps   found {found_pct:.0}%   >1 blob {extra_pct:.0}%", (n - 1) as f64 / span.max(1e-3))));
+            if n >= 20 {
+                let (good, verdict) = detection_verdict(found_pct, extra_pct);
+                s.push(Line::from(Span::styled(format!(" {verdict}"), Style::new().fg(if good { Color::Green } else { Color::Yellow }).bold())));
+                s.push(Line::from(""));
+            }
         }
         if let Some(d) = &self.last {
             match d.blob {

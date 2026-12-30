@@ -1,6 +1,8 @@
-//! Calibrate screen: camera map (pixel → blade mm) wizard. The ball is placed on 5 marks; each is captured
-//! automatically once the ball has been still for ~1 s. No arm motion. (Axis calibration and the joint probe still use
-//! the `calib-axes` / `probe-joints` commands.)
+//! Calibrate screen. Two steps, in this order:
+//! 1. **Camera map** (pixel → blade mm): the ball is placed on 5 marks; each is captured automatically once the ball
+//!    has been still for ~1 s. No arm motion.
+//! 2. **Axes** (`t`, needs ARMED): the wrist tilts a little along each solver axis and the screen measures which way
+//!    the ball rolls. The engine is `crate::calib`.
 
 use super::camview::{self, SimBall};
 use super::Ctx;
@@ -39,6 +41,15 @@ pub const HELP: [&str; 14] = [
     "",
     "",
 ];
+
+/// Plain verdict on a finished axis calibration: the two measured roll directions should be about 90° apart.
+fn axes_verdict(angle_deg: f64) -> (bool, String) {
+    if (60.0..=120.0).contains(&angle_deg) {
+        (true, format!("✓ good: the two roll directions are {angle_deg:.0}° apart (90° is ideal)"))
+    } else {
+        (false, format!("✗ redo (Esc, then t): the two roll directions are {angle_deg:.0}° apart, they should be near 90°. The ball probably did not roll freely on one try."))
+    }
+}
 
 const MARKS: [(&str, f64, f64); 5] = [("centre", 0.0, 0.0), ("+x", 1.0, 0.0), ("−x", -1.0, 0.0), ("+y", 0.0, 1.0), ("−y", 0.0, -1.0)];
 
@@ -95,18 +106,8 @@ impl CalibrateScreen {
     }
 
     fn start_axes(&mut self, ctx: &Ctx) {
-        let mut cfg = ctx.cfg.clone();
-        if ctx.sim {
-            let ex = Config::example();
-            if cfg.poses.level.is_none() {
-                cfg.poses = ex.poses.clone();
-            }
-            if cfg.camera.homography.is_none() {
-                cfg.camera.homography = ex.camera.homography;
-            }
-            // The simulator needs "true" axes to roll the ball; measuring them is the point of the exercise.
-            cfg.camera.axes = cfg.camera.axes.or(ex.camera.axes);
-        }
+        // The simulator needs "true" axes to roll the ball; measuring them is the point of the exercise.
+        let cfg = if ctx.sim { ctx.cfg.for_simulation() } else { ctx.cfg.clone() };
         if cfg.camera.homography.is_none() {
             self.msg = Some((false, "do the camera map first (Space)".into()));
             return;
@@ -129,7 +130,7 @@ impl CalibrateScreen {
                     #[cfg(target_os = "linux")]
                     {
                         emit(AxesEvent::Status("opening the bus and the camera...".into()));
-                        let mut p = crate::balance::RealPlant::open_with(&cfg, false, true).await?;
+                        let mut p = crate::plant::RealPlant::open_with(&cfg, false, true).await?;
                         crate::calib::run(&mut p, &cfg, 3.0, &mut crx, &mut emit).await
                     }
                     #[cfg(not(target_os = "linux"))]
@@ -172,8 +173,7 @@ impl CalibrateScreen {
                 }
                 AxesEvent::Done { map: m } => {
                     *map = Some(m);
-                    let ang = m.axes_angle_deg();
-                    self.msg = Some((ang > 60.0 && ang < 120.0, format!("axes {ang:.0}° apart (expect ~90). Enter saves.")));
+                    self.msg = None; // the verdict is drawn from the map itself
                 }
                 AxesEvent::Failed(e) => self.msg = Some((false, e)),
             }
@@ -361,7 +361,7 @@ impl CalibrateScreen {
                 match res {
                     Ok(c) => {
                         ctx.cfg.camera = c.camera;
-                        self.msg = Some((true, "saved the camera map; the axes calibration was cleared (run calib-axes next)".into()));
+                        self.msg = Some((true, "saved the camera map; the axes calibration was cleared (press t to redo it)".into()));
                         self.stage = Stage::Setup;
                     }
                     Err(e) => self.msg = Some((false, format!("save failed: {e:#}"))),
@@ -397,7 +397,7 @@ impl CalibrateScreen {
         v
     }
 
-    pub fn draw(&self, f: &mut Frame, area: Rect) {
+    pub fn draw(&self, f: &mut Frame, area: Rect, ctx: &Ctx) {
         if let Stage::Axes { waiting, results, map, .. } = &self.stage {
             let mut lines = vec![
                 Line::from(Span::styled(" AXIS CALIBRATION: the wrist tilts 3° per axis and the camera measures where the ball rolls", Style::new().bold())),
@@ -413,11 +413,17 @@ impl CalibrateScreen {
                 )));
             }
             if let Some(m) = map {
+                let (good, verdict) = axes_verdict(m.axes_angle_deg());
                 lines.push(Line::from(""));
-                lines.push(Line::from(format!("   angle between the axes {:.0}° (expect ~90)", m.axes_angle_deg())));
+                lines.push(Line::from(Span::styled(format!("   {verdict}"), Style::new().fg(if good { Color::Green } else { Color::Red }).bold())));
+                if ctx.cfg.camera.axes_normalize {
+                    lines.push(Line::from(Span::styled(
+                        "   Only the directions are used. The strength (\"of the model\") varies from try to try and does not matter.",
+                        Style::new().fg(Color::DarkGray),
+                    )));
+                }
                 lines.push(Line::from(Span::styled("   Enter saves · Esc leaves without saving", Style::new().fg(Color::DarkGray))));
-            }
-            if let Some((good, m)) = &self.msg {
+            } else if let Some((good, m)) = &self.msg {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(format!("   {m}"), Style::new().fg(if *good { Color::Green } else { Color::Red }))));
             }
@@ -438,7 +444,7 @@ impl CalibrateScreen {
             }
         }
         let [diagram, steps, bar, info] =
-            Layout::vertical([Constraint::Length(17), Constraint::Length(8), Constraint::Length(3), Constraint::Min(3)]).areas(side);
+            Layout::vertical([Constraint::Length(17), Constraint::Length(7), Constraint::Length(3), Constraint::Min(6)]).areas(side);
         let current = if let Stage::Capture { i, .. } = self.stage { Some(i) } else { None };
         let offset = self.offset;
         let captured: Vec<bool> = self.captured.iter().map(|c| c.is_some()).collect();
@@ -484,14 +490,18 @@ impl CalibrateScreen {
         if let Stage::Done { errors, .. } = &self.stage {
             let worst = errors.iter().cloned().fold(0.0, f64::max);
             info_lines.push(Line::from(Span::styled(
-                format!(" worst error {worst:.2} mm  {}", if worst < 3.0 { "✓ good" } else { "✗ redo: check the marks" }),
+                format!(" worst error {worst:.2} mm  {}", if worst < 3.0 { "✓ good (under 3 mm)" } else { "✗ redo (r): check the marks, keep the ball still" }),
                 Style::new().fg(if worst < 3.0 { Color::Green } else { Color::Red }).bold(),
             )));
             info_lines.push(Line::from(format!(" per mark: {}", errors.iter().map(|e| format!("{e:.1}")).collect::<Vec<_>>().join(" · "))));
             info_lines.push(Line::from(Span::styled(" Enter saves (clears the axes calibration)", Style::new().fg(Color::DarkGray))));
         } else if let Stage::Setup = self.stage {
-            info_lines.push(Line::from(" Camera map: paddle level, marks drawn, ball ready → Space."));
-            info_lines.push(Line::from(Span::styled(" Axes (after the map): a to ARM, then t. The wrist tilts 3°.", Style::new().fg(Color::DarkGray))));
+            let (map, axes) = (ctx.cfg.camera.homography.is_some(), ctx.cfg.camera.axes.is_some());
+            let tick = |done: bool| if done { Span::styled("✓ done", Style::new().fg(Color::Green)) } else { Span::styled("to do", Style::new().fg(Color::Yellow)) };
+            info_lines.push(Line::from(vec![Span::styled(" 1. Camera map  ", Style::new().bold()), tick(map)]));
+            info_lines.push(Line::from("    Paddle level, 5 marks drawn → Space."));
+            info_lines.push(Line::from(vec![Span::styled(" 2. Axes  ", Style::new().bold()), tick(axes)]));
+            info_lines.push(Line::from("    a to ARM, then t: the wrist tilts 3°."));
         }
         if let Some((good, m)) = &self.msg {
             info_lines.push(Line::from(Span::styled(format!(" {m}"), Style::new().fg(if *good { Color::Green } else { Color::Red }))));
