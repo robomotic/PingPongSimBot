@@ -6,12 +6,12 @@ camera noise.
 
 | Screen | What it does |
 |---|---|
-| **Balance** | Space starts (from rest or level → level → wait for the ball → balance). It shows the blade from above with the ball, its trail and the tilt arrow; a **live tuning** panel (↑↓ choose, ←→ change, applied at once); live statistics (offset, wobble Hz/mm, servo lag, current, latency, deadband); the distance-from-centre sparkline; and a status log. `0`/`1`/`2` load the first-run / test A / test B gains, `s` saves the tuning, `t` **throws the ball back** (see [throw.md](throw.md)), Esc stops and returns to the start pose. |
+| **Balance** | Space starts (from rest or level → level → wait for the ball → balance). It shows the blade from above with the ball, its trail and the tilt arrow; a **live tuning** panel (↑↓ choose, ←→ change, applied at once; "start here" settings first, and a plain sentence on what the selected one does); live statistics (offset, wobble Hz/mm, servo lag, current, latency, deadband); the distance-from-centre sparkline; and a status log. `0`/`1`/`2` load the presets weak brake / strong brake / strong brake + slop, `s` saves the tuning, `t` **throws the ball back** (see [throw.md](throw.md)), Esc stops and returns to the start pose. |
 | **Home** | Station (`x` stop/start, asks first), camera (`c` re-attach after the station), bus (`r` read-only check: servos, voltage, temperature, gripper load), config status. Quitting offers to restart a station the app stopped. |
 | **Results** | Every run in `paddle_logs/` and `data/` with its statistics (same as `tools/analyze_run.py`). `c` marks a reference run for a side-by-side comparison with a green/red Δ. |
 | **Pose** | All 8 servos live (goal, present, miss, distance from level, load, temperature). ↑↓ joint, ←→ move by 1/5/20 ticks, `l`/`r` go to level/rest (asks first), `L`/`R` save level/rest, `G` save the grip, M8 ←/→ close/open the gripper (steps up to 50 ticks), `t` throw preview without the ball (10/25/50/100 % speed), `T` save the throw end pose. Each joint stays within `safety.pose_limit_ticks` of level, so manual moves stay above the table. The gripper (M8) is in the same table, with automatic back-off above `safety.grip_backoff_load`. |
-| **Camera** | Live picture (true-colour half blocks) with the detected ball marked. `m` switches to the **detector view** (pixels in the colour range turn magenta). ↑↓ ←→ tune hue / saturation / brightness limits, minimum blob size and exposure **live**; `s` saves them. Shows fps, found %, false blobs, the ball's colour and its blade position. |
-| **Calibrate** | Camera-map wizard: highlights the mark to use, **captures automatically** when the ball has been still for ~1 s, fits the map, shows the error per mark, Enter saves. Then `t` (needs ARMED): **axis calibration**, which tilts the wrist 3° per axis, measures where the ball rolls, and shows the directions and the angle between them; Enter saves. (The joint-sign check is the line command `paddle-balance probe-joints`.) |
+| **Camera** | Live picture (true-colour half blocks) with the detected ball marked, and a verdict line (good / ball missed / something else matches). `m` switches to the **detector view** (pixels in the colour range turn magenta). ↑↓ ←→ tune hue / saturation / brightness limits, minimum blob size and exposure **live**; `s` saves them. Shows fps, found %, false blobs, the ball's colour and its blade position. |
+| **Calibrate** | Camera-map wizard: highlights the mark to use, **captures automatically** when the ball has been still for ~1 s, fits the map, shows the error per mark, Enter saves. Then `t` (needs ARMED): **axis calibration**, which tilts the wrist 3° per axis, measures where the ball rolls, and shows the directions and a verdict (good if they are 60–120° apart; 90° is ideal); Enter saves. (The joint-sign check is the line command `paddle-balance probe-joints`.) |
 | **Servos** | The position-loop **P gain** of every joint, read from the servos (with D, I, max torque and torque limit). ↑↓ joint, ←→ change P, `d` Feetech default 32, `*` copy to M1–M7, `w` write to the servos' EEPROM (needs ARMED, asks first, reads back). Permanent, also for the station and teleop; the station writes 16 again when it freezes a calibration. The follower ships with P 16. |
 | System ID | in [ElRobotSysId](https://github.com/robomotic/ElRobotSysId) (needs its table safety area first) |
 
@@ -30,12 +30,14 @@ camera noise.
 
 ![Help overlay on the Balance screen](screenshots/balance-help.png)
 
-![Results: a simulated run compared with the first real run](screenshots/results.png)
+![Results: two simulated runs compared](screenshots/results.png)
 
 </details>
 
 The screenshots come from simulation sessions driven headless by `tools/tui_drive.py` (`p:FILE.png` steps), so they can be
 regenerated after UI changes.
+
+Every screen shows one sentence under its title saying what it is for.
 
 Same keys everywhere: ↑↓ select · ←→ adjust · +/- step size · Space main action · Enter confirm · s save · ? help ·
 Esc back / q quit · **Ctrl-C emergency stop** (the arm returns to its start pose). Anything that moves the real arm needs the

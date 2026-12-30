@@ -38,6 +38,21 @@ enum Screen {
     Servos,
 }
 
+impl Screen {
+    /// One sentence on what the screen is for, shown under the header.
+    fn purpose(self) -> &'static str {
+        match self {
+            Screen::Home => "Start here. The Next line names the step you are at.",
+            Screen::Balance => "Balance the ball, and tune the controller while it runs. Start with kp and kd.",
+            Screen::Results => "Compare runs. A smaller offset and a smaller wobble are better.",
+            Screen::Pose => "Move the joints by hand to teach the poses the program needs: level (blade flat), rest, and the grip.",
+            Screen::Camera => "Check that the camera finds the ball, and only the ball. Tune the colour range until it does.",
+            Screen::Calibrate => "Teach the program where the ball is on the blade (camera map), then which way it rolls when the wrist tilts (axes).",
+            Screen::Servos => "Advanced: the position gain inside each servo. Writing it is permanent; leave it alone unless you know why.",
+        }
+    }
+}
+
 /// The Home menu, in the order of the number keys: name, what it is for, and the screen it opens.
 const HOME_ITEMS: [(&str, &str, Option<Screen>); 7] = [
     ("Balance", "run + live tuning", Some(Screen::Balance)),
@@ -395,7 +410,9 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        let [head, body, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+        let [head, purpose, body, foot] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+        f.render_widget(Paragraph::new(Span::styled(format!(" {}", self.screen.purpose()), Style::new().fg(Color::Gray).italic())), purpose);
         let (title, keys): (&str, Vec<(&str, &str)>) = match self.screen {
             Screen::Home => (
                 "HOME",
@@ -419,7 +436,7 @@ impl App {
             Screen::Results => self.results.draw(f, body),
             Screen::Pose => self.pose.draw(f, body, &self.ctx),
             Screen::Camera => self.camera.draw(f, body, &self.ctx),
-            Screen::Calibrate => self.calibrate.draw(f, body),
+            Screen::Calibrate => self.calibrate.draw(f, body, &self.ctx),
             Screen::Servos => self.servos.draw(f, body, &self.ctx),
         }
         footer(f, foot, &keys);
