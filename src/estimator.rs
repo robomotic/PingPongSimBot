@@ -1,4 +1,5 @@
-//! Image -> blade coordinates (homography) and ball position/velocity filtering.
+//! Image -> blade coordinates (homography), ball position/velocity filtering, and the ball's height above the
+//! blade from its size in the picture ([`CameraGeometry`]).
 
 use anyhow::{bail, Result};
 use nalgebra::{DMatrix, Matrix3, Vector2, Vector3};
@@ -113,9 +114,97 @@ impl AlphaBeta {
     }
 }
 
+/// Where the camera sits relative to the blade, worked out from the camera map alone.
+///
+/// The camera looks along the blade's y axis (from the handle side) at a shallow angle. Two facts in the map give
+/// its position: how much shorter a millimetre looks near/far than sideways (the viewing angle), and how much
+/// smaller things get from the near marks to the far marks (the distance).
+///
+/// With that, the ball's **size** in the picture gives its height above the blade. A lifted ball looks as if it
+/// had moved to the far side, where a ball lying on the blade would look smaller. If it looks `R` times bigger
+/// than a ball lying there would, similar triangles give `height = camera_height * (1 - 1/sqrt(R))`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraGeometry {
+    /// Camera height above the plane through the centre of a ball lying on the blade (mm).
+    pub height_mm: f64,
+    /// How far behind the blade centre (toward the handle) the camera is, along the blade (mm).
+    pub back_mm: f64,
+}
+
+impl CameraGeometry {
+    /// Rough camera position from the camera map. None if the map does not look like a camera on the handle
+    /// side looking across the blade.
+    pub fn from_homography(map: &Homography) -> Option<Self> {
+        let to_px = map.inverse()?;
+        let px_per_mm = |a: (f64, f64), b: (f64, f64)| {
+            let (a, b) = (Vector2::new(a.0, a.1), Vector2::new(b.0, b.1));
+            (to_px.apply(b) - to_px.apply(a)).norm() / (b - a).norm()
+        };
+        // Viewing angle above the blade: a millimetre along the line of sight looks sin(angle) as long as one across it.
+        let sin = px_per_mm((0.0, -5.0), (0.0, 5.0)) / px_per_mm((-5.0, 0.0), (5.0, 0.0));
+        if !(0.02..0.98).contains(&sin) {
+            return None;
+        }
+        let cos = (1.0 - sin * sin).sqrt();
+        // Distance: sizes shrink in proportion to distance. Compare the sideways scale 40 mm nearer and 40 mm further.
+        let m = 40.0;
+        let ratio = px_per_mm((-5.0, -m), (5.0, -m)) / px_per_mm((-5.0, m), (5.0, m)); // = far distance / near distance
+        if !(ratio > 1.02 && ratio.is_finite()) {
+            return None;
+        }
+        // (d² + 2 m d cos + m²) = ratio² (d² - 2 m d cos + m²), solved for the distance d to the blade centre.
+        let (a, b, c) = (ratio * ratio - 1.0, -2.0 * m * cos * (ratio * ratio + 1.0), m * m * (ratio * ratio - 1.0));
+        let d = (-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a);
+        Some(Self { height_mm: d * sin, back_mm: d * cos })
+    }
+
+    /// Distance from the camera to a point on the blade (mm).
+    pub fn distance_mm(&self, p: Vector2<f64>) -> f64 {
+        (p.x * p.x + (self.back_mm + p.y).powi(2) + self.height_mm * self.height_mm).sqrt()
+    }
+
+    /// Blob area of a ball lying on the blade at `p`, given its area at the blade centre.
+    pub fn area_on_blade(&self, p: Vector2<f64>, area_at_centre: f64) -> f64 {
+        area_at_centre * (self.distance_mm(Vector2::zeros()) / self.distance_mm(p)).powi(2)
+    }
+
+    /// Height of the ball above the blade (mm) from where it *appears* to be on the blade and how big it looks.
+    /// About 0 for a ball lying on the blade. Noisy: good to a millimetre for a still ball, several for a rolling one.
+    pub fn ball_height_mm(&self, apparent: Vector2<f64>, area: f64, area_at_centre: f64) -> f64 {
+        let bigger = (area / self.area_on_blade(apparent, area_at_centre)).max(1e-6).sqrt();
+        self.height_mm * (1.0 - 1.0 / bigger)
+    }
+
+    /// The other way round, for the simulator: a ball really at `p`, lifted by `height`, appears at the returned
+    /// blade position with the returned blob area.
+    pub fn appearance(&self, p: Vector2<f64>, height: f64, area_at_centre: f64) -> (Vector2<f64>, f64) {
+        let camera = Vector2::new(0.0, -self.back_mm);
+        let stretch = self.height_mm / (self.height_mm - height).max(1.0);
+        let apparent = camera + (p - camera) * stretch;
+        // Lifting the ball brings it `stretch` times closer than the spot it appears on.
+        (apparent, self.area_on_blade(apparent, area_at_centre) * stretch * stretch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_position_from_the_real_map_and_height_round_trip() {
+        let map = Homography::from_row_major(&crate::config::Config::example().camera.homography.unwrap());
+        let cam = CameraGeometry::from_homography(&map).unwrap();
+        // The wrist camera: roughly 20 cm behind the blade centre and a few cm above the ball.
+        assert!((150.0..300.0).contains(&cam.back_mm), "{cam:?}");
+        assert!((25.0..80.0).contains(&cam.height_mm), "{cam:?}");
+        for (p, h) in [((0.0, 0.0), 0.0), ((10.0, -20.0), 5.0), ((-15.0, 20.0), 10.0)] {
+            let (apparent, area) = cam.appearance(Vector2::new(p.0, p.1), h, 1700.0);
+            assert!((cam.ball_height_mm(apparent, area, 1700.0) - h).abs() < 1e-6, "{p:?} lifted {h}");
+        }
+        // A ball lying on the far side is smaller than at the centre; lifting it makes it look further away.
+        assert!(cam.area_on_blade(Vector2::new(0.0, 40.0), 1700.0) < 1700.0);
+        assert!(cam.appearance(Vector2::zeros(), 5.0, 1700.0).0.y > 10.0);
+    }
 
     #[test]
     fn homography_round_trips_calibration_points() {

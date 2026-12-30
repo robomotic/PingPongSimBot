@@ -354,35 +354,60 @@ fn new_pipeline(cfg: &CameraConfig, homography: Option<Homography>) -> (FramePro
 
 /// Simulated camera: renders the blade and an orange ball into a real-size YUYV frame through the inverse of
 /// `world` (pixel -> blade mm on the ball-centre plane) and runs the normal detector on it, at `fps`.
-/// `ball` (blade mm) is shared, so a screen or the simulator can move the ball.
+/// `ball` (position in blade mm, height above the blade in mm) is shared, so a screen can move and lift the ball.
+/// The ball is drawn as a sphere: a circle whose size follows its distance from the camera, and which moves
+/// toward the far side when it is lifted, as in the real picture.
 pub fn start_sim_camera(
     cfg: &CameraConfig,
     roi: Option<Homography>,
     world: Homography,
-    ball: std::sync::Arc<std::sync::Mutex<Option<Vector2<f64>>>>,
+    ball: std::sync::Arc<std::sync::Mutex<Option<(Vector2<f64>, f64)>>>,
     fps: f64,
 ) -> Camera {
     let (mut proc_, mut cam) = new_pipeline(cfg, roi);
     let stop = cam.stop.clone();
     let (w, h) = (cfg.width as usize, cfg.height as usize);
+    let ball_area_centre = cfg.ball_area_centre;
     cam.handle = Some(std::thread::spawn(move || {
         // Blade mm of every macropixel, computed once.
         let lut: Vec<Vector2<f64>> = (0..h).flat_map(|y| (0..w / 2).map(move |x2| (x2, y))).map(|(x2, y)| world.apply(Vector2::new(2.0 * x2 as f64 + 1.0, y as f64))).collect();
+        let geometry = crate::estimator::CameraGeometry::from_homography(&world);
+        let to_px = world.inverse();
+        // Radius of the orange patch at the blade centre, in pixels. With a calibrated ball size, the patch has
+        // exactly that area there (the detector sees a quarter of the pixels), like the real camera's blob, which
+        // is smaller than the whole ball. Otherwise it is the full 20 mm.
+        let centre_radius_px = ball_area_centre.map(|a| (4.0 * a / std::f64::consts::PI).sqrt());
+        let centre_px_per_mm = to_px.map(|t| (t.apply(Vector2::new(1.0, 0.0)) - t.apply(Vector2::zeros())).norm());
         let mut frame = vec![0u8; w * h * 2];
         let mut rng = 0x9E37_79B9_7F4A_7C15u64;
         let period = std::time::Duration::from_secs_f64(1.0 / fps);
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let t0 = Instant::now();
-            let b = ball.lock().ok().and_then(|g| *g);
+            // Where the ball's centre lands in the picture, and its radius there in pixels.
+            let b = ball.lock().ok().and_then(|g| *g).and_then(|(p, lift)| {
+                let to_px = to_px?;
+                let (apparent, stretch) = match geometry {
+                    Some(cam) => (cam.appearance(p, lift, 1.0).0, cam.height_mm / (cam.height_mm - lift).max(1.0)),
+                    None => (p, 1.0),
+                };
+                let centre = to_px.apply(apparent);
+                let px_per_mm = (to_px.apply(apparent + Vector2::new(1.0, 0.0)) - centre).norm();
+                let radius_mm = match (centre_radius_px, centre_px_per_mm) {
+                    (Some(r), Some(s)) if s > 0.0 => r / s,
+                    _ => 20.0,
+                };
+                Some((centre, radius_mm * px_per_mm * stretch))
+            });
             for (i, mm) in lut.iter().enumerate() {
+                let pixel = Vector2::new(2.0 * (i % (w / 2)) as f64 + 1.0, (i / (w / 2)) as f64);
                 rng ^= rng << 13;
                 rng ^= rng >> 7;
                 rng ^= rng << 17;
                 let noise = (rng % 7) as i32 - 3;
-                let (yy, u, v) = match b.map(|b| (mm - b).norm()) {
-                    Some(d) if d < 20.0 => {
+                let (yy, u, v) = match b.map(|(centre, r)| (pixel - centre).norm() / r) {
+                    Some(d) if d < 1.0 => {
                         // orange, darker towards the rim
-                        let shade = (1.0 - 0.35 * (d / 20.0).powi(2)) as f32;
+                        let shade = (1.0 - 0.35 * d.powi(2)) as f32;
                         ((140.0 * shade) as i32, 66, 188)
                     }
                     _ if mm.norm() < 75.0 => (24, 128, 128),
@@ -550,7 +575,7 @@ mod tests {
     fn simulated_camera_sees_the_ball_where_it_is() {
         let cfg = crate::config::Config::example();
         let h = Homography::from_row_major(&cfg.camera.homography.unwrap());
-        let ball = std::sync::Arc::new(std::sync::Mutex::new(Some(Vector2::new(12.0, -8.0))));
+        let ball = std::sync::Arc::new(std::sync::Mutex::new(Some((Vector2::new(12.0, -8.0), 0.0))));
         let mut cam = start_sim_camera(&cfg.camera, Some(h), h, ball.clone(), 30.0);
         cam.set_tuning(|t| t.preview = true);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -562,9 +587,13 @@ mod tests {
         });
         let b = det.blob.expect("ball found");
         let mm = h.apply(b.px);
-        // The simulator draws the ball as a flat disc on a strongly slanted plane (0.66 px/mm near/far), whose image
-        // centroid sits ~2.5 mm off the projected centre. A real (spherical) ball doesn't have this bias.
-        assert!((mm - Vector2::new(12.0, -8.0)).norm() < 3.5, "{mm:?}");
+        // The ball is drawn as a sphere (a circle round its projected centre), so the centroid is on the centre.
+        // Near/far a pixel is about 1.5 mm and the detector reads every other row, hence the tolerance.
+        assert!((mm - Vector2::new(12.0, -8.0)).norm() < 3.0, "{mm:?}");
+        // Its size matches the calibrated ball size at that distance from the camera.
+        let cam_geo = crate::estimator::CameraGeometry::from_homography(&h).unwrap();
+        let expected = cam_geo.area_on_blade(Vector2::new(12.0, -8.0), cfg.camera.ball_area_centre.unwrap());
+        assert!((b.area as f64 - expected).abs() / expected < 0.08, "area {} vs {expected:.0}", b.area);
         assert!(cam.preview.borrow().is_some(), "preview produced");
         *ball.lock().unwrap() = None;
         let det = rt.block_on(async {

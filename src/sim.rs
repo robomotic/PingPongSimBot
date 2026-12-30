@@ -167,12 +167,15 @@ impl SimPlant {
 
     fn detection(&mut self) -> Detection {
         self.seq += 1;
+        // The ball's size in the picture follows its distance from the camera, like the real one.
+        let size = crate::estimator::CameraGeometry::from_homography(&self.to_px.inverse().expect("checked in new()"))
+            .zip(self.cfg.camera.ball_area_centre);
         let blob = self.ball.map(|(p, _)| {
             let px = self.to_px.apply(p);
             let n = self.params.noise_px;
             Blob {
                 px: px + Vector2::new(self.rng.normal() * n, self.rng.normal() * n),
-                area: 2900,
+                area: size.map_or(2900, |(cam, a0)| cam.area_on_blade(p, a0).round() as u32),
                 hsv: [15.0, 150.0, 130.0],
             }
         });

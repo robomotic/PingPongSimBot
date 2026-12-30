@@ -69,7 +69,7 @@ Calibrate (optional; until then it is the line command `probe-joints`) → Syste
 should walk through every screen with the user watching.
 - Camera: `vision::Camera` handle (real V4L2 thread or `start_sim_camera`), `Tuning` shared with the capture thread
   (versioned), low-res `Preview` only while a screen asks. The simulated camera renders blade + ball through the inverse
-  map and runs the real detector (flat-disc perspective bias ~2.5 mm near/far).
+  map and runs the real detector.
 - Pose uses `tui/device.rs`: a background task that owns the arm (real `Arm` or `SimArm`) and streams all 8 servo states at
   10 Hz. Leaving the screen drops it and releases the bus. Pose and Balance never own the bus at the same time.
 - Engine: `balance::Balancer` is pure (frame in → action + telemetry out). `run::run_loop` drives any `Plant`
@@ -113,6 +113,14 @@ Read-only register dump: a READ-packet script with `~/lrenv/bin/python` (pyseria
 ## Code notes
 - Streamlined for teaching (2026-12-29): README is sim-first with a learning path; `examples/lesson1..3` are runnable
   lessons; the reference material is in docs/app.md, docs/robot.md, docs/throw.md. Keep new docs in that plain style.
+- Issue #6 steps 1–3 (2026-12-30, simulation only, **not run on the arm**): `figure.rs` (circle / eight; Balance `f`;
+  `Balancer::set_moving_target`), `flick.rs` (recovery timer; Balance `k`; `Plant::kick_ball` in sim), and ball height
+  from blob size (`estimator::CameraGeometry`, derived from the homography alone: camera ≈ 213 mm behind the blade
+  centre, 46 mm above the ball centre; `camera.ball_area_centre` saved by Calibrate; `safety.held_above_mm`). On the
+  real logs the height is good to ~1 mm still, ±6 mm rolling; above ~12 mm the ball leaves the 80 mm search area, so
+  bouncing (steps 5–6) needs whole-frame detection. The Pi's `paddle.toml` has no `ball_area_centre`, so the
+  held-above rule stays off there until the camera map is redone. First real try: circle, radius 15 mm, lap 12 s.
+- The simulated camera now draws the ball as a sphere (no more flat-disc bias); a ball given up at the edge rolls off.
 - Engine in three files: `balance.rs` (brain: `Balancer`, `WristCtl`, pure), `plant.rs` (body: `Plant`, `RealPlant`,
   `check_start_pose`), `run.rs` (loop: `run_loop`, `Cmd`, `Event`, `Snapshot`, `RunLog`). `sim.rs` is the second body.
 - `tui` and `cli` (was `app.rs`) are library modules; `src/main.rs` only parses arguments. `--sim` and `--log-dir` are
@@ -120,7 +128,7 @@ Read-only register dump: a READ-packet script with `~/lrenv/bin/python` (pyseria
 - `Config::for_simulation()` fills a missing level pose / camera map / axes from the built-in example.
 - `config/paddle.example.toml` is hand-commented and is compiled in (`Config::example()`): keep its values valid.
 - `vision::capture`, `cli` and `tui` are Linux-only (`cfg(target_os = "linux")`); other platforms build a stub binary.
-- Tests: `cargo test` (34 tests, including the throw planner in `throw.rs`, including `default_gains_balance_a_delayed_ball`, `controller_balances_the_simulated_ball`
+- Tests: `cargo test` (42 tests, including the throw planner in `throw.rs`, including `default_gains_balance_a_delayed_ball`, `controller_balances_the_simulated_ball`
   (the real engine on SimPlant), and `first_real_run_matches_the_python_analysis`).
 - `analysis::lag_samples` correlates frame-to-frame changes (raw signals saturate on drift); it gives 5/5/4 frames on the real run.
 - `bus.rs` is duplicated in ElRobotSysId. Keep fixes in sync, or extract a shared crate if it grows.

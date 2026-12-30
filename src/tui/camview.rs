@@ -11,7 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use std::sync::{Arc, Mutex};
 
-pub type SimBall = Arc<Mutex<Option<Vector2<f64>>>>;
+/// The simulated camera's ball: position on the blade (mm) and height above it (mm). None = no ball.
+pub type SimBall = Arc<Mutex<Option<(Vector2<f64>, f64)>>>;
 
 /// Opens the camera with previews on. In simulation, returns the handle that places the simulated ball (blade mm).
 /// `roi`: restrict detection to the blade (needs the camera map).
@@ -21,7 +22,7 @@ pub fn open(ctx: &Ctx, roi: bool) -> Result<(Camera, Option<SimBall>)> {
     let roi_h = if roi { map } else { None };
     let cam = if ctx.sim {
         let world = map.unwrap_or_else(|| Homography::from_row_major(&Config::example().camera.homography.unwrap()));
-        let ball: SimBall = Arc::new(Mutex::new(Some(Vector2::new(6.0, -4.0))));
+        let ball: SimBall = Arc::new(Mutex::new(Some((Vector2::new(6.0, -4.0), 0.0))));
         let cam = crate::vision::start_sim_camera(&cfg.camera, roi_h, world, ball.clone(), 15.0);
         cam.set_tuning(|t| t.preview = true);
         return Ok((cam, Some(ball)));

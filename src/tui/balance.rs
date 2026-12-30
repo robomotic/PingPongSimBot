@@ -698,8 +698,9 @@ impl BalanceScreen {
         if let Some(l) = &self.last {
             let t = &l.tele;
             lines.push(Line::from(format!(
-                " ball  {}   tilt x {:+.1}° y {:+.1}°   longest {:.1} s",
+                " ball  {}{}   tilt x {:+.1}° y {:+.1}°   longest {:.1} s",
                 t.ball.map_or("not seen".to_string(), |b| format!("({:+.0}, {:+.0}) mm", b.x, b.y)),
+                t.height_mm.map_or(String::new(), |h| format!("  height {h:+.0}")),
                 t.tilt.x.to_degrees(),
                 t.tilt.y.to_degrees(),
                 t.longest_s.max(t.balance_s)

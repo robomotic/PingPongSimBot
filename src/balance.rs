@@ -14,7 +14,7 @@
 use crate::arm::{joint_rad, wrist_of};
 use crate::config::{Config, ControlConfig, N_MOTORS, WRIST};
 use crate::control::{AxesMap, Backlash, BallPid};
-use crate::estimator::{AlphaBeta, Homography};
+use crate::estimator::{AlphaBeta, CameraGeometry, Homography};
 use crate::kinematics::WristModel;
 use crate::vision::Detection;
 use anyhow::{Context, Result};
@@ -105,6 +105,8 @@ pub struct Telemetry {
     pub area: u32,
     pub n_blobs: u32,
     pub detect_ms: f64,
+    /// Height of the ball above the blade (mm) from its size in the picture, if that is calibrated.
+    pub height_mm: Option<f64>,
     /// Filtered position / velocity (mm, mm/s).
     pub pos: Vector2<f64>,
     pub vel: Vector2<f64>,
@@ -123,6 +125,8 @@ pub struct Telemetry {
 pub struct Balancer {
     pub cfg: Config,
     h: Homography,
+    /// Camera position and the ball's size at the blade centre, for the height estimate. None if not calibrated.
+    size: Option<(CameraGeometry, f64)>,
     axes: AxesMap,
     pub wrist: WristCtl,
     pid: BallPid,
@@ -162,6 +166,7 @@ impl Balancer {
             wrist: WristCtl::new(&cfg, &level),
             pid: BallPid::new(cfg.control.clone()),
             filt: AlphaBeta::new(cfg.control.alpha, cfg.control.beta),
+            size: CameraGeometry::from_homography(&h).zip(cfg.camera.ball_area_centre),
             cfg,
             h,
             axes,
@@ -259,10 +264,16 @@ impl Balancer {
         let dt = self.last_t.map_or(1.0 / c.camera.fps as f64, |l| det.t.saturating_duration_since(l).as_secs_f64());
         self.last_t = Some(det.t);
         let ball = det.blob.map(|b| self.h.apply(b.px));
+        let height_mm = match (ball, det.blob, self.size) {
+            (Some(p), Some(b), Some((cam, area_at_centre))) => Some(cam.ball_height_mm(p, b.area as f64, area_at_centre)),
+            _ => None,
+        };
+        // A ball that looks clearly above the blade is still in someone's hand: don't count it as "on the paddle".
+        let held = self.phase == Phase::WaitBall && height_mm.is_some_and(|h| h > c.safety.held_above_mm);
         let accel = self.axes.accel_mm_s2(self.uv);
         if let Some(p) = ball {
             self.last_seen = Some(det.t);
-            self.seen += 1;
+            self.seen = if held { 0 } else { self.seen + 1 };
             self.filt.update(p, dt, if self.phase == Phase::Balance { accel } else { Vector2::zeros() });
         } else {
             self.seen = 0;
@@ -314,6 +325,7 @@ impl Balancer {
             paused: self.paused,
             ball,
             ball_px: det.blob.map(|b| b.px),
+            height_mm,
             area: det.blob.map_or(0, |b| b.area),
             n_blobs: det.n_blobs,
             detect_ms: det.detect_ms,
@@ -348,5 +360,32 @@ mod tests {
         bal.set_target(Vector2::zeros());
         assert_eq!(bal.target_vel, Vector2::zeros());
         assert_eq!(bal.target_max_tilt, None);
+    }
+
+    /// A ball held just above the paddle looks bigger than one lying on it: balancing waits until it is put down.
+    #[test]
+    fn balancing_waits_while_the_ball_is_held_above_the_blade() {
+        use crate::vision::Blob;
+        let cfg = Config::example();
+        let mut bal = Balancer::new(cfg.clone()).unwrap();
+        let (cam, a0) = bal.size.expect("the example config has the ball size");
+        let to_px = bal.h.inverse().unwrap();
+        let t0 = Instant::now();
+        let frame = |bal: &mut Balancer, i: u32, lifted: f64| {
+            let (apparent, area) = cam.appearance(Vector2::new(5.0, -5.0), lifted, a0);
+            let blob = Blob { px: to_px.apply(apparent), area: area.round() as u32, hsv: [15.0, 150.0, 130.0] };
+            let det = Detection { seq: i as u64, t: t0 + std::time::Duration::from_millis(33 * i as u64), blob: Some(blob), n_blobs: 1, detect_ms: 0.2 };
+            bal.on_frame(&det, [0; 3]).1
+        };
+        for i in 0..30 {
+            let tele = frame(&mut bal, i, 10.0);
+            assert_eq!(tele.phase, Phase::WaitBall, "started while the ball was held 10 mm up");
+            assert!((tele.height_mm.unwrap() - 10.0).abs() < 0.5);
+        }
+        let mut started = false;
+        for i in 30..50 {
+            started |= frame(&mut bal, i, 0.0).phase == Phase::Balance;
+        }
+        assert!(started, "did not start after the ball was put down");
     }
 }

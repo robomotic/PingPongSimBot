@@ -7,7 +7,7 @@
 //! | Step | Module | What it does |
 //! |---|---|---|
 //! | 1. See | [`vision`] | camera frame -> orange blob -> ball position in pixels |
-//! | 2. Locate | [`estimator`] | pixels -> millimetres on the blade; smooth it and estimate the velocity |
+//! | 2. Locate | [`estimator`] | pixels -> millimetres on the blade; smooth it and estimate the velocity; height from size |
 //! | 3. Decide | [`control`] | PD controller: ball offset and speed -> how much to tilt the blade |
 //! | 4. Move | [`kinematics`] | blade tilt -> angles of the 3 wrist joints |
 //! | 5. Act | [`arm`], [`bus`] | joint angles -> goal positions sent to the servos |
