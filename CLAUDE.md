@@ -107,8 +107,11 @@ Read-only register dump: a READ-packet script with `~/lrenv/bin/python` (pyseria
   rule is `throw.require_aim = true` (with `release_mm`, `settle_timeout_s`).
 - `rest` still has M8 = 0 (saved while M8 was in overload): re-save R. Servos screen (P gain) not yet used on the arm.
 - Wi-Fi drops kill the app with the SSH session: suggest `tmux` (not installed on the Pi).
-- PRs: #3 (tested settings) and #4 (throw, stacked on #3, now also P gain screen, servo-fault reads) are open; the Pi
-  runs branch `throw-back`.
+- PRs #3–#8 are all merged into `main` (2026-12-30); work from `main`. The Pi's working copy was on branch
+  `throw-back` and its binary predates the teaching changes (2026-12-29) and issue #6 steps 1–3. On GitHub
+  `throw-back` now has the teaching changes too (merged through it), so a `git pull` on the Pi brings them in:
+  rebuild there only when the user asks. The removed line commands (`jog`, `grip`, `calib-*`) still exist in the old
+  Pi binary.
 
 ## Code notes
 - Streamlined for teaching (2026-12-29): README is sim-first with a learning path; `examples/lesson1..3` are runnable
@@ -120,6 +123,11 @@ Read-only register dump: a READ-packet script with `~/lrenv/bin/python` (pyseria
   real logs the height is good to ~1 mm still, ±6 mm rolling; above ~12 mm the ball leaves the 80 mm search area, so
   bouncing (steps 5–6) needs whole-frame detection. The Pi's `paddle.toml` has no `ball_area_centre`, so the
   held-above rule stays off there until the camera map is redone. First real try: circle, radius 15 mm, lap 12 s.
+- Bounce experiment (2026-12-30, issue #6 step 5, first try): `tools/bounce_sim.py`, MuJoCo on top of `throw_sim.py`
+  (run with `MUJOCO_GL=egl ~/.pyenv/versions/antifake/bin/python3`), videos in `docs/videos/`. Mirror rule for the
+  stroke + tilt at the hit, blade moved by a small IK over all 7 joints. Steady at ~83 mm (100 asked) with the true
+  ball state; `--from-rest` is not stable (a stray large blade move after ~10 bounces, cause not found). Restitution
+  0.8 is a guess: issue #9 (measure it in Calibrate from bounce timing). Not in the Rust simulator or the tests.
 - The simulated camera now draws the ball as a sphere (no more flat-disc bias); a ball given up at the edge rolls off.
 - Engine in three files: `balance.rs` (brain: `Balancer`, `WristCtl`, pure), `plant.rs` (body: `Plant`, `RealPlant`,
   `check_start_pose`), `run.rs` (loop: `run_loop`, `Cmd`, `Event`, `Snapshot`, `RunLog`). `sim.rs` is the second body.
