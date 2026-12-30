@@ -4,7 +4,8 @@ use super::Ctx;
 use crate::analysis::{detrend, dominant_freq, lag_samples, mean, median, percentile};
 use crate::balance::{Balancer, Phase};
 use crate::run::{run_loop, Cmd, Event, Snapshot, Summary};
-use crate::config::{Config, ControlConfig};
+use crate::config::{Config, ControlConfig, FigureConfig};
+use crate::figure::{self, Figure};
 use crate::sim::{SimParams, SimPlant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -19,14 +20,16 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-pub const HELP: [&str; 21] = [
+pub const HELP: [&str; 23] = [
     "Space        start (real arm: needs ARMED) · while running: pause / resume (holds level)",
     "Esc          stop: the arm returns to its start pose · when stopped: back to Home",
     "b            simulation: put a ball on the paddle",
     "↑ ↓          choose a setting in the tuning panel (its meaning is shown under the list)",
     "← →          change it (applied live while running)       + / -   coarse / fine steps",
     "0 1 2        presets: 0 weak brake · 1 strong brake · 2 strong brake + slop (the default)",
-    "s            save the tuning to paddle.toml ([control] only)",
+    "f            roll the ball along a figure: circle → figure of eight → off (set its size and lap time in the panel)",
+    "k            flick test: simulation kicks the ball; on the real arm flick it with a finger. The time to recover is shown",
+    "s            save the tuning to paddle.toml ([control] and [figure] only)",
     "Enter        after a run: open it in Results",
     "a            ARM / disarm the real arm",
     "",
@@ -57,8 +60,9 @@ struct Param {
     fine: f64,
     coarse: f64,
     digits: usize,
-    get: fn(&ControlConfig) -> f64,
-    set: fn(&mut ControlConfig, f64),
+    /// Most settings live in `[control]`; the figure's size and speed live in `[figure]`.
+    get: fn(&ControlConfig, &FigureConfig) -> f64,
+    set: fn(&mut ControlConfig, &mut FigureConfig, f64),
     /// Shown under the list while the setting is selected.
     what: &'static str,
 }
@@ -66,51 +70,61 @@ struct Param {
 /// The first `BASIC` settings are the ones to start with; the rest are listed under "advanced".
 const BASIC: usize = 2;
 
-const PARAMS: [Param; 9] = [
+const PARAMS: [Param; 11] = [
     Param {
         name: "kp", unit: "rad/mm", fine: 0.0001, coarse: 0.0005, digits: 4,
-        get: |c| c.kp, set: |c, v| c.kp = v,
+        get: |c, _| c.kp, set: |c, _, v| c.kp = v,
         what: "Push back: tilt per mm the ball is off centre. Too low: the ball drifts away. Too high: it overshoots and swings.",
     },
     Param {
         name: "kd", unit: "rad·s/mm", fine: 0.0001, coarse: 0.0005, digits: 4,
-        get: |c| c.kd, set: |c, v| c.kd = v,
+        get: |c, _| c.kd, set: |c, _, v| c.kd = v,
         what: "Brake: tilt per mm/s of ball speed. Too low: the ball swings. Too high: the wrist jitters, and the servo delay makes it swing again.",
     },
     Param {
         name: "ki", unit: "rad/mm·s", fine: 0.0001, coarse: 0.0005, digits: 4,
-        get: |c| c.ki, set: |c, v| c.ki = v,
+        get: |c, _| c.ki, set: |c, _, v| c.ki = v,
         what: "Slowly cancels a steady offset (the ball resting off centre, always on the same side). 0 = off.",
     },
     Param {
         name: "deadband", unit: "mm", fine: 0.5, coarse: 2.0, digits: 1,
-        get: |c| c.deadband_mm, set: |c, v| c.deadband_mm = v,
+        get: |c, _| c.deadband_mm, set: |c, _, v| c.deadband_mm = v,
         what: "A slow ball this close to the centre is left alone. Bigger: calmer wrist, looser hold.",
     },
     Param {
         name: "look-ahead", unit: "ms", fine: 10.0, coarse: 30.0, digits: 0,
-        get: |c| c.predict_ms, set: |c, v| c.predict_ms = v.min(400.0),
+        get: |c, _| c.predict_ms, set: |c, _, v| c.predict_ms = v.min(400.0),
         what: "Act on where the ball will be this many ms from now, to make up for the camera and servo delay.",
     },
     Param {
         name: "max tilt", unit: "deg", fine: 0.5, coarse: 2.0, digits: 1,
-        get: |c| c.max_tilt_deg, set: |c, v| c.max_tilt_deg = v.clamp(1.0, 15.0),
+        get: |c, _| c.max_tilt_deg, set: |c, _, v| c.max_tilt_deg = v.clamp(1.0, 15.0),
         what: "The largest tilt the controller may use. Lower is gentler, but a fast ball may get away.",
     },
     Param {
         name: "slop M5", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
-        get: |c| c.backlash_ticks[0], set: |c, v| c.backlash_ticks[0] = v,
+        get: |c, _| c.backlash_ticks[0], set: |c, _, v| c.backlash_ticks[0] = v,
         what: SLOP,
     },
     Param {
         name: "slop M6", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
-        get: |c| c.backlash_ticks[1], set: |c, v| c.backlash_ticks[1] = v,
+        get: |c, _| c.backlash_ticks[1], set: |c, _, v| c.backlash_ticks[1] = v,
         what: SLOP,
     },
     Param {
         name: "slop M7", unit: "ticks", fine: 1.0, coarse: 5.0, digits: 0,
-        get: |c| c.backlash_ticks[2], set: |c, v| c.backlash_ticks[2] = v,
+        get: |c, _| c.backlash_ticks[2], set: |c, _, v| c.backlash_ticks[2] = v,
         what: SLOP,
+    },
+    Param {
+        name: "figure size", unit: "mm", fine: 1.0, coarse: 5.0, digits: 0,
+        get: |_, f| f.radius_mm, set: |_, f, v| f.radius_mm = v.clamp(5.0, figure::MAX_RADIUS_MM),
+        what: "How far from the centre the figure goes (f starts a circle or a figure of eight). Bigger is harder to hold.",
+    },
+    Param {
+        name: "figure lap", unit: "s", fine: 0.5, coarse: 2.0, digits: 1,
+        get: |_, f| f.period_s, set: |_, f, v| f.period_s = v.clamp(2.0, 30.0),
+        what: "Seconds for one lap of the figure. Shorter is faster, and the ball strays further from the line.",
     },
 ];
 
@@ -140,6 +154,8 @@ enum Run {
 struct Stats {
     median: f64,
     p95: f64,
+    /// Median distance from the figure's line (mm), while a figure is on.
+    off_line: Option<f64>,
     osc_x: (f64, f64),
     osc_y: (f64, f64),
     lag_ms: [f64; 3],
@@ -154,6 +170,7 @@ struct Stats {
 pub struct BalanceScreen {
     run: Run,
     control: ControlConfig,
+    figure_cfg: FigureConfig,
     sel: usize,
     coarse: bool,
     dirty: bool,
@@ -178,6 +195,7 @@ impl BalanceScreen {
         Self {
             run: Run::Idle,
             control: ctx.cfg.control.clone(),
+            figure_cfg: ctx.cfg.figure.clone(),
             sel: 1,
             coarse: false,
             dirty: false,
@@ -251,6 +269,7 @@ impl BalanceScreen {
     fn run_config(&self, ctx: &Ctx) -> Config {
         let mut cfg = if ctx.sim { ctx.cfg.for_simulation() } else { ctx.cfg.clone() };
         cfg.control = self.control.clone();
+        cfg.figure = self.figure_cfg.clone();
         cfg.throw.aim_y_mm = self.aim;
         cfg
     }
@@ -362,6 +381,8 @@ impl BalanceScreen {
         let r: Vec<f64> = w.iter().map(|s| s.tele.pos.norm()).collect();
         st.median = median(&r);
         st.p95 = percentile(&r, 95.0);
+        let on_figure: Vec<f64> = w.iter().filter(|s| s.figure != Figure::Off).map(|s| (s.tele.pos - s.tele.target).norm()).collect();
+        st.off_line = (on_figure.len() >= 30).then(|| median(&on_figure));
         let dt_all: Vec<f64> = w.windows(2).map(|p| p[1].tele.t.saturating_duration_since(p[0].tele.t).as_secs_f64()).collect();
         let dt = median(&dt_all).max(1e-3);
         st.fps = 1.0 / dt;
@@ -399,10 +420,18 @@ impl BalanceScreen {
             KeyCode::Left | KeyCode::Right => {
                 let p = PARAMS[self.sel];
                 let d = step(&p, self.coarse || k.modifiers.contains(KeyModifiers::SHIFT));
-                let v = (p.get)(&self.control) + if k.code == KeyCode::Right { d } else { -d };
+                let v = (p.get)(&self.control, &self.figure_cfg) + if k.code == KeyCode::Right { d } else { -d };
                 let r = 10f64.powi(p.digits as i32 + 1);
-                (p.set)(&mut self.control, ((v * r).round() / r).max(0.0));
-                self.apply_control();
+                let figure_before = self.figure_cfg.clone();
+                (p.set)(&mut self.control, &mut self.figure_cfg, ((v * r).round() / r).max(0.0));
+                if self.figure_cfg != figure_before {
+                    self.dirty = true;
+                    if let Run::Running { tx, .. } = &self.run {
+                        let _ = tx.send(Cmd::SetFigureConfig(self.figure_cfg.clone()));
+                    }
+                } else {
+                    self.apply_control();
+                }
             }
             KeyCode::Char('+') | KeyCode::Char('=') => self.coarse = true,
             KeyCode::Char('-') | KeyCode::Char('_') => self.coarse = false,
@@ -417,6 +446,7 @@ impl BalanceScreen {
             KeyCode::Char('s') => {
                 let res = Config::load(&ctx.cfg_path).and_then(|mut c| {
                     c.control = self.control.clone();
+                    c.figure = self.figure_cfg.clone();
                     c.throw.aim_y_mm = self.aim;
                     let text = toml::to_string_pretty(&c)?;
                     std::fs::write(&ctx.cfg_path, text)?;
@@ -425,6 +455,7 @@ impl BalanceScreen {
                 match res {
                     Ok(c) => {
                         ctx.cfg.control = c.control;
+                        ctx.cfg.figure = c.figure;
                         ctx.cfg.throw.aim_y_mm = c.throw.aim_y_mm;
                         self.dirty = false;
                         self.msg(format!("saved tuning to {}", ctx.cfg_path.display()));
@@ -433,6 +464,19 @@ impl BalanceScreen {
                 }
             }
             KeyCode::Char('t') => self.request_throw(ctx),
+            KeyCode::Char('k') => match &self.run {
+                Run::Running { tx, .. } => {
+                    let _ = tx.send(Cmd::Kick);
+                }
+                _ => self.msg("flick: start a run and put the ball on the paddle first"),
+            },
+            KeyCode::Char('f') => match &self.run {
+                Run::Running { tx, .. } => {
+                    let now = self.last.as_ref().map_or(Figure::Off, |s| s.figure);
+                    let _ = tx.send(Cmd::SetFigure(now.next()));
+                }
+                _ => self.msg("figure: start a run and put the ball on the paddle first"),
+            },
             KeyCode::Char(c @ ('[' | ']')) => {
                 let lim = ctx.cfg.throw.aim_limit_mm.abs();
                 self.aim = (self.aim + if c == ']' { 5.0 } else { -5.0 }).clamp(-lim, lim);
@@ -492,7 +536,7 @@ impl BalanceScreen {
                 if self.throw_pending() {
                     return vec![("any key", "cancel the throw")];
                 }
-                let mut v = vec![("Space", if *paused { "resume" } else { "pause" }), ("Esc", "stop"), ("t", "throw"), ("[ ]", "aim")];
+                let mut v = vec![("Space", if *paused { "resume" } else { "pause" }), ("Esc", "stop"), ("f", "figure"), ("k", "flick"), ("t", "throw")];
                 if ctx.sim {
                     v.push(("b", "ball"));
                 }
@@ -527,6 +571,15 @@ impl BalanceScreen {
         let throw_in = self.last.as_ref().and_then(|s| s.throw_in).filter(|_| self.running());
         let aim = self.aim;
         let pending = throw_in.is_some();
+        // The figure's line, and the point on it the ball is being held at.
+        let fig = self.last.as_ref().map_or(Figure::Off, |s| s.figure);
+        let radius = self.figure_cfg.radius_mm;
+        let fig_line: Vec<(f64, f64)> = if fig == Figure::Off || !self.running() {
+            Vec::new()
+        } else {
+            (0..120).map(|i| figure::point(fig, radius, 1.0, i as f64 / 120.0).0).map(|p| (p.x, p.y)).collect()
+        };
+        let target = self.last.as_ref().map(|s| s.tele.target).filter(|_| !fig_line.is_empty());
         let release_r = self.release_r;
         let title = match (&self.run, phase) {
             (Run::Running { .. }, Some((Phase::Balance, _))) if throw_in.is_some() => {
@@ -540,6 +593,9 @@ impl BalanceScreen {
                 }
             }
             (Run::Running { .. }, Some((_, true))) => " blade · paused ".to_string(),
+            (Run::Running { .. }, Some((Phase::Balance, _))) if fig != Figure::Off => {
+                format!(" blade · rolling a {} · {:.1} s ", fig.name(), self.last.as_ref().map_or(0.0, |s| s.tele.balance_s))
+            }
             (Run::Running { .. }, Some((Phase::Balance, _))) => {
                 format!(" blade · balancing {:.1} s ", self.last.as_ref().map_or(0.0, |s| s.tele.balance_s))
             }
@@ -573,6 +629,12 @@ impl BalanceScreen {
                         r -= 1.2;
                     }
                 }
+                // The figure's line and the point the ball is held at, on top of the ball so they stay visible.
+                c.layer();
+                c.draw(&Points { coords: &fig_line, color: Color::Cyan });
+                if let Some(t) = target {
+                    c.draw(&Circle { x: t.x, y: t.y, radius: 3.0, color: Color::White });
+                }
                 // Throw aim point (cyan +), and the release circle while a throw is pending.
                 let ay = aim;
                 c.draw(&CLine { x1: -5.0, y1: ay, x2: 5.0, y2: ay, color: Color::Cyan });
@@ -593,7 +655,7 @@ impl BalanceScreen {
             if i == BASIC {
                 lines.push(Line::from(Span::styled(" advanced", dim)));
             }
-            let v = (p.get)(&self.control);
+            let v = (p.get)(&self.control, &self.figure_cfg);
             let sel = i == self.sel;
             let val = format!("{:>9.*}", p.digits, v);
             let style = if sel { Style::new().fg(Color::Black).bg(Color::Cyan).bold() } else { Style::new() };
@@ -636,8 +698,9 @@ impl BalanceScreen {
         if let Some(l) = &self.last {
             let t = &l.tele;
             lines.push(Line::from(format!(
-                " ball  {}   tilt x {:+.1}° y {:+.1}°   longest {:.1} s",
+                " ball  {}{}   tilt x {:+.1}° y {:+.1}°   longest {:.1} s",
                 t.ball.map_or("not seen".to_string(), |b| format!("({:+.0}, {:+.0}) mm", b.x, b.y)),
+                t.height_mm.map_or(String::new(), |h| format!("  height {h:+.0}")),
                 t.tilt.x.to_degrees(),
                 t.tilt.y.to_degrees(),
                 t.longest_s.max(t.balance_s)
@@ -650,6 +713,15 @@ impl BalanceScreen {
         }
         if s.n >= 30 {
             lines.push(Line::from(format!(" offset   median {} mm   p95 {} mm", num(s.median, 1), num(s.p95, 1))));
+            let snap = self.last.as_ref();
+            if snap.is_some_and(|l| l.recovering) {
+                lines.push(Line::from(Span::styled(" flick    recovering...", Style::new().fg(Color::Yellow))));
+            } else if let Some(r) = snap.and_then(|l| l.recovery).filter(|_| s.off_line.is_none()) {
+                lines.push(Line::from(format!(" flick    last recovery {:.1} s   peak {:.0} mm", r.time_s, r.peak_mm)));
+            }
+            if let Some(d) = s.off_line {
+                lines.push(Line::from(Span::styled(format!(" figure   off the line: median {} mm", num(d, 1)), Style::new().fg(Color::Cyan))));
+            }
             lines.push(Line::from(format!(
                 " wobble   x {} Hz ±{} mm   y {} Hz ±{} mm",
                 num(s.osc_x.0, 2),

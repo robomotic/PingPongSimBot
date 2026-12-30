@@ -7,7 +7,7 @@
 //! | Step | Module | What it does |
 //! |---|---|---|
 //! | 1. See | [`vision`] | camera frame -> orange blob -> ball position in pixels |
-//! | 2. Locate | [`estimator`] | pixels -> millimetres on the blade; smooth it and estimate the velocity |
+//! | 2. Locate | [`estimator`] | pixels -> millimetres on the blade; smooth it and estimate the velocity; height from size |
 //! | 3. Decide | [`control`] | PD controller: ball offset and speed -> how much to tilt the blade |
 //! | 4. Move | [`kinematics`] | blade tilt -> angles of the 3 wrist joints |
 //! | 5. Act | [`arm`], [`bus`] | joint angles -> goal positions sent to the servos |
@@ -22,7 +22,7 @@
 //! loop can be tried, tested and tuned without the robot.
 //!
 //! Around that core: [`config`] (`paddle.toml`), [`calib`] (axis calibration), [`throw`] (the throw-back move),
-//! [`analysis`] (statistics of a run log), `tui` (the full-screen app) and `cli` (a few line commands).
+//! [`figure`] (roll the ball along a circle or an 8), [`flick`] (push the ball, time the recovery), [`analysis`] (statistics of a run log), `tui` (the full-screen app) and `cli` (a few line commands).
 //!
 //! The runnable lessons in `examples/` follow the same path with far less code.
 
@@ -34,6 +34,8 @@ pub mod calib;
 pub mod config;
 pub mod control;
 pub mod estimator;
+pub mod figure;
+pub mod flick;
 pub mod kinematics;
 pub mod plant;
 pub mod run;

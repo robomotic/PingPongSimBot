@@ -167,12 +167,15 @@ impl SimPlant {
 
     fn detection(&mut self) -> Detection {
         self.seq += 1;
+        // The ball's size in the picture follows its distance from the camera, like the real one.
+        let size = crate::estimator::CameraGeometry::from_homography(&self.to_px.inverse().expect("checked in new()"))
+            .zip(self.cfg.camera.ball_area_centre);
         let blob = self.ball.map(|(p, _)| {
             let px = self.to_px.apply(p);
             let n = self.params.noise_px;
             Blob {
                 px: px + Vector2::new(self.rng.normal() * n, self.rng.normal() * n),
-                area: 2900,
+                area: size.map_or(2900, |(cam, a0)| cam.area_on_blade(p, a0).round() as u32),
                 hsv: [15.0, 150.0, 130.0],
             }
         });
@@ -214,9 +217,8 @@ impl Plant for SimPlant {
         self.queue.clear();
         self.target = w;
         self.present = w;
-        if let Some((p, _)) = self.ball {
-            self.ball = Some((p, Vector2::zeros()));
-        }
+        // A ball the controller gave up on at the edge rolls off; one nearer the centre stays and comes to rest.
+        self.ball = self.ball.filter(|(p, _)| p.norm() <= self.cfg.safety.edge_radius_mm).map(|(p, _)| (p, Vector2::zeros()));
         self.next_at = Instant::now();
         Ok(())
     }
@@ -271,6 +273,11 @@ impl Plant for SimPlant {
         }
         Ok(ThrowReport { move_s: plan.duration_s, peak_load: peak, servo, ..Default::default() })
     }
+    fn kick_ball(&mut self, v: Vector2<f64>) {
+        if let Some((_, vel)) = &mut self.ball {
+            *vel += v;
+        }
+    }
     fn place_ball(&mut self) {
         let r = 15.0 + 15.0 * self.rng.uniform();
         let a = 2.0 * std::f64::consts::PI * self.rng.uniform();
@@ -320,5 +327,51 @@ mod tests {
         offsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let median = offsets[offsets.len() / 2];
         assert!(median < 30.0, "median offset {median:.1} mm");
+    }
+
+    /// The controller rolls the simulated ball round a circle for 20 s and stays near the line.
+    #[test]
+    fn controller_follows_a_circle() {
+        use crate::figure::{point, Figure};
+        let cfg = Config::example();
+        let mut sim = SimPlant::new(&cfg, SimParams::default(), 3).unwrap();
+        let level = cfg.level().unwrap();
+        sim.cmd.copy_from_slice(&level[..7]);
+        let w = wrist_of(&level).map(|t| t as f64);
+        sim.target = w;
+        sim.present = w;
+        sim.place_ball();
+        let mut bal = Balancer::new(cfg.clone()).unwrap();
+        let t0 = Instant::now();
+        let dt = 1.0 / sim.params.fps;
+        let (radius, period) = (20.0, 8.0);
+        let mut off_line = Vec::new();
+        for i in 0..(29 * 25) {
+            sim.step();
+            let mut det = sim.detection();
+            det.t = t0 + Duration::from_secs_f64(dt * i as f64);
+            let lap_t = i as f64 * dt - 5.0; // 5 s to settle at the centre first
+            if lap_t >= 0.0 {
+                let (pos, vel) = point(Figure::Circle, radius * (lap_t / 2.0).min(1.0), period, lap_t / period);
+                bal.set_moving_target(pos, vel, cfg.figure.max_tilt_deg.to_radians());
+            }
+            let (action, tele) = bal.on_frame(&det, wrist_of(&sim.cmd));
+            match action {
+                Action::SendWrist(g) => {
+                    for (k, &j) in WRIST.iter().enumerate() {
+                        sim.cmd[j] = g[k];
+                    }
+                }
+                Action::ReturnToLevel(m) => panic!("lost the ball at frame {i}: {m}"),
+                Action::Hold => {}
+            }
+            if lap_t > 4.0 {
+                off_line.push((tele.pos - tele.target).norm());
+            }
+        }
+        off_line.sort_by(|a, b| a.total_cmp(b));
+        let median = off_line[off_line.len() / 2];
+        println!("median distance from the line: {median:.1} mm");
+        assert!(median < 15.0, "median distance from the line {median:.1} mm");
     }
 }

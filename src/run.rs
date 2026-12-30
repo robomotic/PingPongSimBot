@@ -7,7 +7,9 @@
 use crate::arm::wrist_of;
 use crate::balance::{Action, Balancer, Phase, Telemetry};
 use crate::bus::MotorState;
-use crate::config::ControlConfig;
+use crate::config::{ControlConfig, FigureConfig};
+use crate::figure::{self, Figure};
+use crate::flick::{FlickTimer, Recovery};
 use crate::plant::Plant;
 use crate::throw::ThrowPlan;
 use anyhow::{bail, Result};
@@ -19,7 +21,9 @@ use std::time::{Duration, Instant};
 // ---------------------------------------------------------------------------------------------------------------
 // Run log (CSV). The active gains are on every row, so live tuning is visible in the analysis.
 
-pub const LOG_HEADER: &str = "t,state,seq,found,px,py,area,blobs,bx,by,vx,vy,tilt_x,tilt_y,u,v,g5,g6,g7,p5,p6,p7,i5,i6,i7,latency_ms,detect_ms,kp,kd,bl5,bl6,bl7,deadband_mm,ki";
+/// `tx,ty` is the point the ball is held at (the centre, a throw aim or a point on a figure); `h` is the ball's
+/// estimated height above the blade (mm, empty if not calibrated).
+pub const LOG_HEADER: &str = "t,state,seq,found,px,py,area,blobs,bx,by,vx,vy,tilt_x,tilt_y,u,v,g5,g6,g7,p5,p6,p7,i5,i6,i7,latency_ms,detect_ms,kp,kd,bl5,bl6,bl7,deadband_mm,ki,tx,ty,h";
 
 pub struct RunLog {
     pub path: PathBuf,
@@ -44,13 +48,14 @@ impl RunLog {
         let c = &s.control;
         writeln!(
             self.w,
-            "{:.4},{:?},{},{},{:.1},{:.1},{},{},{:.2},{:.2},{:.1},{:.1},{:.5},{:.5},{:.5},{:.5},{},{},{},{},{},{},{:.0},{:.0},{:.0},{:.1},{:.1},{},{},{},{},{},{},{}",
+            "{:.4},{:?},{},{},{:.1},{:.1},{},{},{:.2},{:.2},{:.1},{:.1},{:.5},{:.5},{:.5},{:.5},{},{},{},{},{},{},{:.0},{:.0},{:.0},{:.1},{:.1},{},{},{},{},{},{},{},{:.1},{:.1},{}",
             t.t.saturating_duration_since(self.t0).as_secs_f64(),
             t.phase, t.seq, t.ball.is_some() as u8, px.x, px.y, t.area, t.n_blobs,
             b.x, b.y, t.vel.x, t.vel.y, t.tilt.x, t.tilt.y, t.uv.x, t.uv.y,
             s.goal[0], s.goal[1], s.goal[2], s.present[0], s.present[1], s.present[2],
             s.current[0], s.current[1], s.current[2], s.latency_ms, t.detect_ms,
-            c.kp, c.kd, c.backlash_ticks[0], c.backlash_ticks[1], c.backlash_ticks[2], c.deadband_mm, c.ki
+            c.kp, c.kd, c.backlash_ticks[0], c.backlash_ticks[1], c.backlash_ticks[2], c.deadband_mm, c.ki,
+            t.target.x, t.target.y, t.height_mm.map_or(String::new(), |h| format!("{h:.1}"))
         )?;
         Ok(())
     }
@@ -75,6 +80,13 @@ pub enum Cmd {
     CancelThrow,
     /// Throw aim along the handle axis (mm), see `throw.aim_y_mm`.
     SetAim(f64),
+    /// Roll the ball along a figure, or back to the centre with [`Figure::Off`].
+    SetFigure(Figure),
+    /// Flick test. Simulation: push the ball. Real arm: nothing moves; flick the ball with a finger.
+    /// Either way the recovery is timed by itself (see `flick.rs`).
+    Kick,
+    /// New size / speed of the figure, applied live.
+    SetFigureConfig(FigureConfig),
     Stop,
 }
 
@@ -89,6 +101,12 @@ pub struct Snapshot {
     pub control: ControlConfig,
     /// Throw countdown: seconds left (0 = waiting for the ball to settle). None = no throw pending.
     pub throw_in: Option<f64>,
+    /// The figure the ball is following right now.
+    pub figure: Figure,
+    /// A flick is being timed right now.
+    pub recovering: bool,
+    /// Result of the last flick, if any.
+    pub recovery: Option<Recovery>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +150,12 @@ pub async fn run_loop<P: Plant>(
     // Throw countdown: (when the countdown ends, the plan).
     let mut throw_at: Option<(Instant, ThrowPlan)> = None;
     let mut throws = 0u32;
+    // Figure: which one, how many laps done (so a new period does not make the target jump), and a 0..1 ramp that
+    // grows the figure from the centre over 2 s instead of jumping onto it.
+    let mut fig = Figure::Off;
+    let (mut fig_turns, mut fig_ramp) = (0.0f64, 0.0f64);
+    let mut flick = FlickTimer::default();
+    let mut last_recovery: Option<Recovery> = None;
 
     let result: Result<()> = async {
         loop {
@@ -142,12 +166,44 @@ pub async fn run_loop<P: Plant>(
                         Some(Cmd::SetControl(c)) => { bal.set_control(c); emit(Event::Status("gains updated".into())); }
                         Some(Cmd::Pause(p)) => { bal.set_paused(p); emit(Event::Status(if p { "paused: holding level".into() } else { "resumed: put the ball on the paddle".into() })); }
                         Some(Cmd::PlaceBall) => plant.place_ball(),
+                        Some(Cmd::SetFigure(f)) => {
+                            if f != Figure::Off && bal.phase() != Phase::Balance {
+                                emit(Event::Status("figure: put the ball on the paddle first".into()));
+                            } else if f != Figure::Off && throw_at.is_some() {
+                                emit(Event::Status("figure: a throw is pending".into()));
+                            } else {
+                                fig = f;
+                                (fig_turns, fig_ramp) = (0.0, 0.0);
+                                if f == Figure::Off {
+                                    bal.set_target(Vector2::zeros());
+                                }
+                                emit(Event::Status(match f {
+                                    Figure::Off => "figure off: back to the centre".into(),
+                                    _ => format!("rolling a {}: {:.0} mm, one lap in {:.0} s", f.name(), bal.cfg.figure.radius_mm, bal.cfg.figure.period_s),
+                                }));
+                            }
+                        }
+                        Some(Cmd::SetFigureConfig(c)) => bal.cfg.figure = c,
+                        Some(Cmd::Kick) => {
+                            if bal.phase() != Phase::Balance {
+                                emit(Event::Status("flick: put the ball on the paddle first".into()));
+                            } else if plant.kind() == "sim" {
+                                // A direction that differs from kick to kick, without a random-number crate.
+                                let a = t0.elapsed().as_secs_f64() * 7.3;
+                                plant.kick_ball(Vector2::new(a.cos(), a.sin()) * bal.cfg.flick.speed_mm_s);
+                                flick.start(t0.elapsed().as_secs_f64(), 0.0);
+                                emit(Event::Status(format!("flick: kicked the ball at {:.0} mm/s", bal.cfg.flick.speed_mm_s)));
+                            } else {
+                                emit(Event::Status("flick the ball with a finger: the recovery is timed by itself".into()));
+                            }
+                        }
                         Some(Cmd::Throw) => {
                             if bal.phase() != Phase::Balance {
                                 emit(Event::Status("throw: put the ball on the paddle first".into()));
                             } else {
                                 match crate::throw::plan(&bal.cfg, &level, bal.cfg.throw.speed) {
                                     Ok(p) => {
+                                        fig = Figure::Off;
                                         let lim = bal.cfg.throw.aim_limit_mm.abs();
                                         let aim = bal.cfg.throw.aim_y_mm.clamp(-lim, lim);
                                         bal.set_target(Vector2::new(0.0, aim));
@@ -190,6 +246,20 @@ pub async fn run_loop<P: Plant>(
             let dt = last_frame.elapsed().as_secs_f64();
             last_frame = Instant::now();
 
+            // Figure: move the target along it. A lost ball ends the figure.
+            if fig != Figure::Off {
+                if bal.phase() != Phase::Balance {
+                    fig = Figure::Off;
+                    bal.set_target(Vector2::zeros());
+                } else {
+                    let fc = bal.cfg.figure.clone();
+                    fig_ramp = (fig_ramp + dt / 2.0).min(1.0);
+                    fig_turns += dt / fc.period_s.max(0.1);
+                    let r = fc.radius_mm.clamp(0.0, figure::MAX_RADIUS_MM) * fig_ramp;
+                    let (pos, vel) = figure::point(fig, r, fc.period_s, fig_turns);
+                    bal.set_moving_target(pos, vel, fc.max_tilt_deg.to_radians());
+                }
+            }
             let (action, tele) = bal.on_frame(&det, wrist_of(&plant.cmd()));
             // Throw: after the countdown, go as soon as the ball is near the centre and slow.
             let mut throw_now = None;
@@ -225,6 +295,16 @@ pub async fn run_loop<P: Plant>(
                     throw_in = Some(0.0);
                 }
             }
+            // Flick test: time the recovery after a burst of speed. Not while a figure moves the target.
+            if tele.phase != Phase::Balance || fig != Figure::Off || throw_at.is_some() || matches!(action, Action::ReturnToLevel(_)) {
+                if flick.recovering() && fig == Figure::Off && throw_at.is_none() {
+                    emit(Event::Status("flick: the ball was lost".into()));
+                }
+                flick.reset();
+            } else if let Some(r) = flick.update(t0.elapsed().as_secs_f64(), (tele.pos - tele.target).norm(), tele.vel.norm(), &bal.cfg.flick) {
+                emit(Event::Status(format!("flick: recovered in {:.1} s, peak {:.0} mm from the target", r.time_s, r.peak_mm)));
+                last_recovery = Some(r);
+            }
             match &action {
                 Action::Hold => {}
                 Action::SendWrist(g) => plant.send_wrist(*g).await?,
@@ -255,6 +335,9 @@ pub async fn run_loop<P: Plant>(
                 latency_ms,
                 control: bal.cfg.control.clone(),
                 throw_in,
+                figure: fig,
+                recovering: flick.recovering(),
+                recovery: last_recovery,
             };
             log.write(&snap)?;
             if let Some(e) = &snap.tele.event {

@@ -28,6 +28,8 @@ pub struct Config {
     pub safety: Safety,
     pub system: SystemConfig,
     pub throw: ThrowConfig,
+    pub figure: FigureConfig,
+    pub flick: FlickConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +83,9 @@ pub struct CameraConfig {
     pub min_area: u32,
     /// Row-major 3x3 homography: full-res pixel -> blade mm. Set on the Calibrate screen.
     pub homography: Option<[f64; 9]>,
+    /// Blob area (half-resolution pixels) of the ball lying at the blade centre. Set on the Calibrate screen
+    /// with the camera map. With it, the ball's size gives its height above the blade (`estimator.rs`).
+    pub ball_area_centre: Option<f64>,
     /// Only pixels that map inside this radius on the blade are searched.
     pub roi_radius_mm: f64,
     /// Ball-plane axes calibration (2x2, row-major): ball acceleration direction in blade mm
@@ -139,6 +144,9 @@ pub struct Safety {
     pub no_frame_s: f64,
     /// Frames in a row with a ball before balancing starts.
     pub ball_confirm_frames: u32,
+    /// A ball that looks higher than this above the blade (mm) is still in the hand: balancing does not start
+    /// yet. Needs `camera.ball_area_centre`.
+    pub held_above_mm: f64,
     /// Pose screen: how far each of M1..M7 may be moved from the level pose (ticks). Keeps manual moves near the
     /// known-safe working area above the table; widen deliberately if needed.
     pub pose_limit_ticks: [u16; 7],
@@ -190,6 +198,7 @@ impl Default for CameraConfig {
             hsv_high: [25, 255, 255],
             min_area: 60,
             homography: None,
+            ball_area_centre: None,
             roi_radius_mm: 80.0,
             axes: None,
             axes_normalize: true,
@@ -230,6 +239,7 @@ impl Default for Safety {
             edge_radius_mm: 65.0,
             no_frame_s: 0.2,
             ball_confirm_frames: 10,
+            held_above_mm: 8.0,
             pose_limit_ticks: [150, 150, 150, 200, 400, 300, 400],
             grip_backoff_load: 600,
         }
@@ -331,6 +341,45 @@ impl Default for ThrowConfig {
     }
 }
 
+/// Rolling the ball along a figure (Balance screen `f`). See `figure.rs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FigureConfig {
+    /// Size of the figure: how far from the centre the target goes (mm). At most `figure::MAX_RADIUS_MM`.
+    pub radius_mm: f64,
+    /// Seconds for one lap. Shorter = faster, and the ball strays further from the line.
+    pub period_s: f64,
+    /// Max blade tilt while following a figure (deg): gentle, so the ball is not flung off.
+    pub max_tilt_deg: f64,
+}
+
+impl Default for FigureConfig {
+    fn default() -> Self {
+        Self { radius_mm: 20.0, period_s: 8.0, max_tilt_deg: 4.0 }
+    }
+}
+
+/// The flick test (Balance screen `k`, or a finger on the real arm). See `flick.rs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlickConfig {
+    /// Simulation: how hard `k` kicks the ball (mm/s).
+    pub speed_mm_s: f64,
+    /// A ball faster than this has been flicked: the recovery clock starts (mm/s). Keep it above the speed of
+    /// the ordinary wobble (about 45 mm/s on the real arm).
+    pub detect_mm_s: f64,
+    /// Recovered = within this distance of the target (mm) ...
+    pub settle_mm: f64,
+    /// ... and slower than this (mm/s), for half a second.
+    pub settle_mm_s: f64,
+}
+
+impl Default for FlickConfig {
+    fn default() -> Self {
+        Self { speed_mm_s: 80.0, detect_mm_s: 70.0, settle_mm: 15.0, settle_mm_s: 50.0 }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -347,6 +396,10 @@ impl Config {
         let (mut cfg, ex) = (self.clone(), Self::example());
         if cfg.poses.level.is_none() {
             cfg.poses = ex.poses;
+        }
+        // The ball's size belongs to the camera map: take both from the same place.
+        if cfg.camera.homography.is_none() {
+            cfg.camera.ball_area_centre = ex.camera.ball_area_centre;
         }
         cfg.camera.homography = cfg.camera.homography.or(ex.camera.homography);
         cfg.camera.axes = cfg.camera.axes.or(ex.camera.axes);

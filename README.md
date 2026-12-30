@@ -49,24 +49,31 @@ tests.
 
 ## Learn it step by step
 
-Three short programs, each one file, meant to be read and changed. They take a minute each.
+Six short programs, each one file, meant to be read and changed. They take a minute each.
 
 | | Run it | What you learn |
 |---|---|---|
 | 1 | `cargo run --example lesson1_ball_and_tilt` | Tilt sets the ball's *acceleration*. P alone swings for ever; D brakes; a late reaction limits how hard you may brake. No library code. |
 | 2 | `cargo run --example lesson2_pixels_to_millimetres` | Why a pixel is not a fixed distance, and how 5 marks on the blade fix that (a homography). |
 | 3 | `cargo run --example lesson3_balance_in_simulation` | The real controller on the simulated robot in 80 lines: body, brain, loop, and changing a gain while it runs. |
+| 4 | `cargo run --example lesson4_follow_a_figure` | The target does not have to stand still: roll the ball round a circle, and see why a faster circle is harder. |
+| 5 | `cargo run --example lesson5_flick_and_recover` | Put a number on "how good is this controller": kick the ball and time the recovery. |
+| 6 | `cargo run --example lesson6_how_high_is_the_ball` | Height from one camera: a lifted ball seems to move away but does not shrink. |
 
 Then go back to the app (`cargo run -- --sim`) and try these:
 
 - Set `kd` to 0. How long does the ball stay on? Why? (Lesson 1, run 1.)
 - Raise `kp` until the ball is lost. What do you see just before?
 - Set every `slop` to 0. The simulated servos have play in their gears like the real ones: what changes in *wobble*?
+- Press **f** while the ball balances: it rolls a circle, then a figure of eight. Make the lap shorter (*figure lap*)
+  until the ball falls off.
+- Press **k** to kick the ball. Which `kd` gives the shortest recovery? Is it the one with the smallest wobble?
 - After a run, open *Results* and compare two runs with `c`.
 - Open *Calibrate* and press **Space**: the simulated ball visits the 5 marks by itself. Look at the error per mark.
+  Save with Enter, open *Camera*, and lift the ball with **u**: watch where it seems to go, and the height.
 
 After that, read the code in the order of the table above; [`src/lib.rs`](src/lib.rs) has the same map. `cargo test`
-runs 34 tests, among them the full controller balancing the simulated ball.
+runs 42 tests, among them the full controller balancing the simulated ball and rolling it round a circle.
 
 ## Words you will meet
 
@@ -81,6 +88,8 @@ runs 34 tests, among them the full controller balancing the simulated ball.
 | **kp, kd, ki** | The controller's gains: push back (per mm of offset), brake (per mm/s of speed), slowly cancel a steady offset. |
 | **deadband** | A small zone around the centre where the controller leaves a slow ball alone. |
 | **slop** | Play in the servo gears (backlash). The goal is pushed a little further on each reversal to take it up. |
+| **figure** | A path for the ball to roll along (circle, figure of eight): the point the controller holds the ball at moves. |
+| **recovery time** | After a push, how long until the ball is back at its target and calm. A number to tune against. |
 | **plant** | Control engineers' word for the thing being controlled: here the arm, the ball and the camera. |
 | **ARMED** | The app's safety switch (`a`). Nothing moves the real arm unless it is on; it switches off after 30 s. |
 | **station** | The NormaCore service that normally owns the arm. It must be stopped while this program runs. |
@@ -112,7 +121,7 @@ safety rules. Read it before the arm moves.
 | `data/` | logs from the real arm, starting with the first run |
 
 The rest of the code, around the core: [`src/config.rs`](src/config.rs) (`paddle.toml`), [`src/calib.rs`](src/calib.rs)
-(axis calibration), [`src/throw.rs`](src/throw.rs), [`src/analysis.rs`](src/analysis.rs) (run statistics),
+(axis calibration), [`src/figure.rs`](src/figure.rs), [`src/flick.rs`](src/flick.rs), [`src/throw.rs`](src/throw.rs), [`src/analysis.rs`](src/analysis.rs) (run statistics),
 [`src/tui/`](src/tui) (the app, one file per screen) and [`src/cli.rs`](src/cli.rs) (the line commands).
 
 Background: [RoboSim #69](https://github.com/spinworks-tech/RoboSim/issues/69) (ping-pong sim2real),

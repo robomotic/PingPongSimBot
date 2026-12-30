@@ -48,6 +48,8 @@ hsv_low  = [5, 100, 40]     # the ball's colour range: hue 0..179, saturation an
 hsv_high = [25, 255, 255]   #   (Camera screen: `m` shows which pixels match)
 min_area = 60               # smaller blobs are not a ball (half-resolution pixels)
 roi_radius_mm = 80.0        # only look on the blade, not at the room behind it
+ball_area_centre = 1700.0   # (calibrated) blob area of the ball at the blade centre; its size then gives its height.
+                            #   Calibrate screen, with the camera map. This value is from the 2026-11-21 run logs.
 # (calibrated) Camera map: pixel -> mm on the blade, a 3x3 homography, row by row. Calibrate screen.
 homography = [
     56.73046500492218, 4.497717731784849, -17648.89402704684,
@@ -67,6 +69,7 @@ ball_lost_s = 0.5           # ball unseen this long: back to level, wait for a b
 edge_radius_mm = 65.0       # ball further out than this: the same
 no_frame_s = 0.2            # wait for one camera frame at most this long before checking the keys again
 ball_confirm_frames = 10    # frames in a row with a ball before balancing starts
+held_above_mm = 8.0         # a ball that looks higher than this above the blade is still in the hand: wait
 pose_limit_ticks = [150, 150, 150, 200, 400, 300, 400]  # Pose screen: how far M1..M7 may go from level
 grip_backoff_load = 600     # Pose screen: gripper load (0..1000) at which the jaws back off by themselves
 
@@ -110,3 +113,18 @@ abort_load = 950            # stop if a joint's load (0..1000) stays above this
 timeout_factor = 3.0        # stop if the move takes this many times longer than planned
 torque_limit = 1000         # servo torque limit during the throw (restored afterwards)
 record_after_s = 0.4        # keep logging this long after the move
+
+# ------------------------------------------------------------------------------------------------------------
+# Roll the ball along a figure (optional). Balance screen: `f` cycles circle, figure of eight, off.
+[figure]
+radius_mm = 20.0            # size of the figure (at most 30)
+period_s = 8.0              # seconds for one lap; shorter is faster and the ball strays further from the line
+max_tilt_deg = 4.0          # gentle tilt limit while following a figure
+
+# ------------------------------------------------------------------------------------------------------------
+# Flick test (optional). Balance screen: `k` (simulation), or flick the ball with a finger (real arm).
+[flick]
+speed_mm_s = 80.0           # simulation: how hard `k` kicks the ball
+detect_mm_s = 70.0          # a ball faster than this has been flicked: the clock starts
+settle_mm = 15.0            # recovered = this close to the target ...
+settle_mm_s = 50.0          # ... and slower than this, for half a second

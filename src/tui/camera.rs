@@ -3,7 +3,7 @@
 use super::camview::{self, SimBall};
 use super::Ctx;
 use crate::config::Config;
-use crate::estimator::Homography;
+use crate::estimator::{CameraGeometry, Homography};
 use crate::vision::{Camera, Detection, Tuning};
 use crossterm::event::{KeyCode, KeyEvent};
 use nalgebra::Vector2;
@@ -20,7 +20,7 @@ pub const HELP: [&str; 12] = [
     "← →        change it (applied to the live camera at once)   + / -  coarse / fine",
     "m          show the detector's view: pixels inside the colour range turn magenta",
     "s          save the settings to paddle.toml ([camera])",
-    "b          simulation: put / remove the ball    i j k l  simulation: move the ball",
+    "b          simulation: put / remove the ball    i j k l  move it    u o  lift / lower it (watch the height)",
     "Esc        back to Home (releases the camera)",
     "",
     "Hue is OpenCV-style 0–179 (orange ≈ 5–25). The ball should be one solid magenta blob with m on,",
@@ -130,10 +130,21 @@ impl CameraScreen {
         }
     }
 
+    /// Simulation: lift or lower the ball (mm above the blade).
+    fn lift_ball(&self, dh: f64) {
+        if let Some(b) = &self.ball {
+            if let Ok(mut g) = b.lock() {
+                if let Some((_, h)) = g.as_mut() {
+                    *h = (*h + dh).clamp(0.0, 30.0);
+                }
+            }
+        }
+    }
+
     fn move_ball(&self, dx: f64, dy: f64) {
         if let Some(b) = &self.ball {
             if let Ok(mut g) = b.lock() {
-                if let Some(p) = g.as_mut() {
+                if let Some((p, _)) = g.as_mut() {
                     *p += Vector2::new(dx, dy);
                 }
             }
@@ -186,7 +197,7 @@ impl CameraScreen {
             KeyCode::Char('b') => {
                 if let Some(b) = &self.ball {
                     if let Ok(mut g) = b.lock() {
-                        *g = if g.is_some() { None } else { Some(Vector2::new(0.0, 0.0)) };
+                        *g = if g.is_some() { None } else { Some((Vector2::new(0.0, 0.0), 0.0)) };
                     }
                 }
             }
@@ -194,6 +205,8 @@ impl CameraScreen {
             KeyCode::Char('k') => self.move_ball(0.0, -5.0),
             KeyCode::Char('j') => self.move_ball(-5.0, 0.0),
             KeyCode::Char('l') => self.move_ball(5.0, 0.0),
+            KeyCode::Char('u') => self.lift_ball(2.0),
+            KeyCode::Char('o') => self.lift_ball(-2.0),
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.leave();
                 return true;
@@ -206,7 +219,7 @@ impl CameraScreen {
     pub fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         let mut v = vec![("↑↓", "setting"), ("←→", "change"), ("+/-", "step"), ("m", if self.mask { "camera view" } else { "detector view" }), ("s", "save")];
         if ctx.sim {
-            v.push(("b ijkl", "sim ball"));
+            v.push(("b ijkl uo", "sim ball"));
         }
         v.extend([("Esc", "home"), ("?", "help")]);
         v
@@ -265,6 +278,10 @@ impl CameraScreen {
                     if let Some(h) = ctx.cfg.camera.homography.map(|h| Homography::from_row_major(&h)) {
                         let mm = h.apply(b.px);
                         s.push(Line::from(format!(" blade  ({:+.1}, {:+.1}) mm", mm.x, mm.y)));
+                        // The ball's size says how high it is above the blade (needs the camera map's ball size).
+                        if let (Some(cam), Some(a0)) = (CameraGeometry::from_homography(&h), ctx.cfg.camera.ball_area_centre) {
+                            s.push(Line::from(format!(" height {:+.0} mm (from its size)", cam.ball_height_mm(mm, b.area as f64, a0))));
+                        }
                     }
                 }
                 None => s.push(Line::from(Span::styled(" no ball found", Style::new().fg(Color::Yellow)))),
